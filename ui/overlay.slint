@@ -34,7 +34,8 @@ export component Overlay inherits Window {
     private property <PxRect> r: has-sel || dragging ? sel : hover;
     private property <bool> any: r.w > 0 && r.h > 0;
 
-    Image { width: 100%; height: 100%; source: shot; image-fit: fill; }
+    // ровно по кадру: окно на 1 px выше монитора (см. overlay.rs)
+    Image { x: 0; y: 0; width: shot.width * 1phx; height: shot.height * 1phx; source: shot; image-fit: fill; }
 
     // затемнение 50% вне рамки (без рамки — весь экран)
     Rectangle { x: 0; y: 0; width: 100%; height: any ? r.y * 1phx : root.height; background: #00000080; }

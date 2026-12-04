@@ -88,7 +88,10 @@ fn open_with(mode: Mode, settings: &Settings, done: Done) {
         .collect();
 
     let (ox, oy) = shot.origin;
-    PLACE.with(|p| p.set(Some((ox, oy, w, h))));
+    // на 1 px выше монитора: окно ровно во весь экран драйвер (NVIDIA/OpenGL) считает полноэкранной игрой —
+    // монитор мигает и выключается HDR
+    let wh = h + 1;
+    PLACE.with(|p| p.set(Some((ox, oy, w, wh))));
     let ui = Overlay::new().expect("окно оверлея");
     let buf = SharedPixelBuffer::<Rgba8Pixel>::clone_from_slice(shot.image.as_raw(), w, h);
     ui.set_shot(Image::from_rgba8(buf));
@@ -148,7 +151,7 @@ fn open_with(mode: Mode, settings: &Settings, done: Done) {
 
     // окно ровно на прямоугольник кадра (если ловушка не сработала — двигаем после показа)
     ui.window().set_position(PhysicalPosition::new(ox, oy));
-    ui.window().set_size(PhysicalSize::new(w, h));
+    ui.window().set_size(PhysicalSize::new(w, wh));
     if let Err(e) = ui.show() { eprintln!("overlay: show failed: {e}"); }
     PLACE.with(|p| p.set(None));
     CURRENT.with(|c| *c.borrow_mut() = Some(ui));
