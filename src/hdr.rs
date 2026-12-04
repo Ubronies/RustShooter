@@ -15,9 +15,24 @@ pub fn f16_to_f32(h: u16) -> f32 {
     }
 }
 
-fn srgb(l: f32) -> u8 {
+fn srgb_exact(l: f32) -> u8 {
     let v = if l <= 0.003_130_8 { 12.92 * l } else { 1.055 * l.powf(1.0 / 2.4) - 0.055 };
     (v.clamp(0.0, 1.0) * 255.0).round() as u8
+}
+
+const LUT_N: usize = 8192;
+
+/// Линейное [0..1] → sRGB по таблице: powf на каждый канал 4K-кадра — это секунда в отладке.
+fn srgb(l: f32) -> u8 {
+    static LUT: std::sync::OnceLock<Vec<u8>> = std::sync::OnceLock::new();
+    let t = LUT.get_or_init(|| (0..=LUT_N).map(|i| srgb_exact(i as f32 / LUT_N as f32)).collect());
+    t[(l.clamp(0.0, 1.0) * LUT_N as f32).round() as usize]
+}
+
+/// half → f32 по таблице на все 65536 значений.
+fn f16_fast(h: u16) -> f32 {
+    static LUT: std::sync::OnceLock<Vec<f32>> = std::sync::OnceLock::new();
+    LUT.get_or_init(|| (0..=u16::MAX).map(f16_to_f32).collect())[h as usize]
 }
 
 /// Один пиксель scRGB → sRGB. `sdr_white` — уровень белого в единицах scRGB (нит / 80).
@@ -38,7 +53,7 @@ pub fn hdr_to_rgba8(data: &[u8], width: u32, height: u32, row_pitch: usize, sdr_
         let row = &data[y as usize * row_pitch..];
         for x in 0..width {
             let p = &row[x as usize * 8..x as usize * 8 + 8];
-            let ch = |i: usize| f16_to_f32(u16::from_le_bytes([p[i * 2], p[i * 2 + 1]]));
+            let ch = |i: usize| f16_fast(u16::from_le_bytes([p[i * 2], p[i * 2 + 1]]));
             let [r, g, b] = tonemap([ch(0), ch(1), ch(2)], sdr_white);
             out.put_pixel(x, y, image::Rgba([r, g, b, 255]));
         }
@@ -91,6 +106,11 @@ mod tests {
         let [r, g, b] = tonemap([8.0, 2.0, 0.0], 1.0);
         assert_eq!(r, 255);
         assert!(g < 160 && b == 0, "{r} {g} {b}");
+    }
+
+    #[test]
+    fn srgb_lut_matches_exact() {
+        for i in 0..=10_000 { let l = i as f32 / 10_000.0; assert!((srgb(l) as i32 - srgb_exact(l) as i32).abs() <= 1, "{l}"); }
     }
 
     #[test]

@@ -5,3 +5,4 @@ pub mod winsys;
 pub mod filename;
 pub mod hotkeys;
 pub mod hdr;
+pub mod capture;
