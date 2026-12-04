@@ -14,3 +14,6 @@ pub enum Tool {
     Number,
     Blur,
 }
+pub mod model;
+mod render;
+pub use model::{size_for, Doc, Pt, Shape};

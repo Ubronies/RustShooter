@@ -2088,6 +2088,7 @@ checksum = "85ab80394333c02fe689eaf900ab500fbd0c2213da414687ebf995a65d5a6104"
 dependencies = [
  "bytemuck",
  "byteorder-lite",
+ "image-webp",
  "moxcms",
  "num-traits",
  "png",
@@ -3604,12 +3605,15 @@ dependencies = [
 name = "rustshooter"
 version = "0.1.0"
 dependencies = [
+ "ab_glyph",
  "chrono",
+ "image",
  "serde",
  "serde_json",
  "slint",
  "slint-build",
  "tempfile",
+ "tiny-skia 0.12.0",
  "windows-sys 0.59.0",
  "winresource",
 ]

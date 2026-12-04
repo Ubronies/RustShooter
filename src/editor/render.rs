@@ -1,0 +1,274 @@
+//! Один растеризатор и для превью, и для файла: что видно в редакторе, то и сохранится.
+use super::model::{Doc, Pt, Shape};
+use ab_glyph::{Font, FontArc, PxScale, ScaleFont};
+use image::RgbaImage;
+use std::sync::OnceLock;
+use tiny_skia::{FillRule, LineCap, LineJoin, Paint, PathBuilder, Pixmap, Rect, Stroke, Transform};
+
+impl Doc {
+    /// База + все фигуры по порядку. База не меняется.
+    pub fn render(&self) -> RgbaImage {
+        let (w, h) = self.base.dimensions();
+        let mut pm = to_pixmap(&self.base);
+        for s in &self.shapes { draw(&mut pm, s); }
+        RgbaImage::from_raw(w, h, pm.take_demultiplied()).expect("размер совпадает")
+    }
+}
+
+fn to_pixmap(img: &RgbaImage) -> Pixmap {
+    let mut pm = Pixmap::new(img.width().max(1), img.height().max(1)).expect("ненулевой размер");
+    // tiny-skia хранит цвет premultiplied
+    for (d, s) in pm.data_mut().chunks_exact_mut(4).zip(img.as_raw().chunks_exact(4)) {
+        let a = s[3] as u16;
+        d.copy_from_slice(&[(s[0] as u16 * a / 255) as u8, (s[1] as u16 * a / 255) as u8, (s[2] as u16 * a / 255) as u8, s[3]]);
+    }
+    pm
+}
+
+fn paint(color: u32, alpha: u8) -> Paint<'static> {
+    let mut p = Paint::default();
+    p.set_color_rgba8((color >> 16) as u8, (color >> 8) as u8, color as u8, alpha);
+    p.anti_alias = true;
+    p
+}
+
+fn stroke(w: f32, cap: LineCap) -> Stroke {
+    Stroke { width: w.max(1.0), line_cap: cap, line_join: LineJoin::Round, ..Stroke::default() }
+}
+
+fn rect(a: Pt, b: Pt) -> Option<Rect> {
+    Rect::from_ltrb(a.x.min(b.x), a.y.min(b.y), a.x.max(b.x), a.y.max(b.y))
+}
+
+fn polyline(pts: &[Pt]) -> Option<tiny_skia::Path> {
+    let mut pb = PathBuilder::new();
+    pb.move_to(pts.first()?.x, pts[0].y);
+    // одна точка (клик без движения) — короткий штрих, чтобы след остался
+    if pts.len() == 1 { pb.line_to(pts[0].x + 0.1, pts[0].y); }
+    for p in &pts[1..] { pb.line_to(p.x, p.y); }
+    pb.finish()
+}
+
+fn draw(pm: &mut Pixmap, s: &Shape) {
+    let id = Transform::identity();
+    match s {
+        Shape::Line { a, b, w, color } => {
+            if let Some(p) = polyline(&[*a, *b]) { pm.stroke_path(&p, &paint(*color, 255), &stroke(*w, LineCap::Round), id, None); }
+        }
+        Shape::Arrow { a, b, w, color } => arrow(pm, *a, *b, *w, *color),
+        Shape::Pen { pts, w, color } => {
+            if let Some(p) = polyline(pts) { pm.stroke_path(&p, &paint(*color, 255), &stroke(*w, LineCap::Round), id, None); }
+        }
+        Shape::Marker { pts, w, color } => {
+            if let Some(p) = polyline(pts) { pm.stroke_path(&p, &paint(*color, 0x66), &stroke(*w * 4.0, LineCap::Butt), id, None); }
+        }
+        Shape::Rect { a, b, w, color } => {
+            if let Some(r) = rect(*a, *b) { pm.stroke_path(&PathBuilder::from_rect(r), &paint(*color, 255), &stroke(*w, LineCap::Square), id, None); }
+        }
+        Shape::Ellipse { a, b, w, color } => {
+            let mut pb = PathBuilder::new();
+            if let Some(r) = rect(*a, *b) { pb.push_oval(r); }
+            if let Some(p) = pb.finish() { pm.stroke_path(&p, &paint(*color, 255), &stroke(*w, LineCap::Round), id, None); }
+        }
+        Shape::Blur { a, b } => pixelate(pm, *a, *b),
+        Shape::Text { at, text, size, color } => {
+            let f = font();
+            let sf = f.as_scaled(PxScale::from(*size));
+            let mut y = at.y + sf.ascent();
+            for line in text.lines() {
+                glyphs(pm, f, line, at.x, y, *size, *color);
+                y += sf.height() + sf.line_gap();
+            }
+        }
+        Shape::Number { at, n, r, color } => {
+            if let Some(c) = PathBuilder::from_circle(at.x, at.y, *r) { pm.fill_path(&c, &paint(*color, 255), FillRule::Winding, id, None); }
+            let text = n.to_string();
+            let size = r * if text.len() > 1 { 1.0 } else { 1.25 };
+            let sf = bold().as_scaled(PxScale::from(size));
+            let width: f32 = text.chars().map(|c| sf.h_advance(bold().glyph_id(c))).sum();
+            // цифры без выносных элементов: центрируем по высоте цифры (~0.7 кегля)
+            let baseline = at.y + size * 0.36;
+            glyphs(pm, bold(), &text, at.x - width / 2.0, baseline, size, 0xFFFFFF);
+        }
+    }
+}
+
+fn arrow(pm: &mut Pixmap, a: Pt, b: Pt, w: f32, color: u32) {
+    let (dx, dy) = (b.x - a.x, b.y - a.y);
+    let len = (dx * dx + dy * dy).sqrt();
+    if len < 1.0 { return; }
+    let (ux, uy) = (dx / len, dy / len);
+    let head = (3.0 * w).max(10.0).min(len);
+    let half = head * 0.6;
+    let base = Pt { x: b.x - ux * head, y: b.y - uy * head };
+    let id = Transform::identity();
+    // линия заканчивается внутри наконечника, чтобы не торчала из острия
+    let end = Pt { x: base.x + ux * head * 0.3, y: base.y + uy * head * 0.3 };
+    if let Some(p) = polyline(&[a, end]) { pm.stroke_path(&p, &paint(color, 255), &stroke(w, LineCap::Round), id, None); }
+    let mut pb = PathBuilder::new();
+    pb.move_to(b.x, b.y);
+    pb.line_to(base.x - uy * half, base.y + ux * half);
+    pb.line_to(base.x + uy * half, base.y - ux * half);
+    pb.close();
+    if let Some(p) = pb.finish() { pm.fill_path(&p, &paint(color, 255), FillRule::Winding, id, None); }
+}
+
+/// Пикселизация крупными блоками среднего цвета: текст под ней не восстановить.
+fn pixelate(pm: &mut Pixmap, a: Pt, b: Pt) {
+    let (pw, ph) = (pm.width() as i64, pm.height() as i64);
+    let x0 = (a.x.min(b.x).floor() as i64).clamp(0, pw);
+    let y0 = (a.y.min(b.y).floor() as i64).clamp(0, ph);
+    let x1 = (a.x.max(b.x).ceil() as i64).clamp(0, pw);
+    let y1 = (a.y.max(b.y).ceil() as i64).clamp(0, ph);
+    if x1 <= x0 || y1 <= y0 { return; }
+    let block = ((x1 - x0).min(y1 - y0) / 12).max(10);
+    let data = pm.data_mut();
+    let idx = |x: i64, y: i64| ((y * pw + x) * 4) as usize;
+    for by in (y0..y1).step_by(block as usize) {
+        for bx in (x0..x1).step_by(block as usize) {
+            let (ex, ey) = ((bx + block).min(x1), (by + block).min(y1));
+            let mut sum = [0u64; 4];
+            for y in by..ey { for x in bx..ex { let i = idx(x, y); for c in 0..4 { sum[c] += data[i + c] as u64; } } }
+            let n = ((ex - bx) * (ey - by)) as u64;
+            let avg = sum.map(|s| (s / n) as u8);
+            for y in by..ey { for x in bx..ex { let i = idx(x, y); data[i..i + 4].copy_from_slice(&avg); } }
+        }
+    }
+}
+
+fn load_font(names: &[&str]) -> FontArc {
+    let dir = std::path::PathBuf::from(std::env::var_os("WINDIR").unwrap_or_else(|| "C:\\Windows".into())).join("Fonts");
+    names.iter()
+        .find_map(|f| std::fs::read(dir.join(f)).ok().and_then(|d| FontArc::try_from_vec(d).ok()))
+        .expect("нет системного шрифта (segoeui/arial/tahoma)")
+}
+
+fn font() -> &'static FontArc {
+    static FONT: OnceLock<FontArc> = OnceLock::new();
+    FONT.get_or_init(|| load_font(&["segoeui.ttf", "arial.ttf", "tahoma.ttf"]))
+}
+
+/// Жирный — для номеров в кружках: тонкая цифра на цветном круге плохо читается.
+fn bold() -> &'static FontArc {
+    static FONT: OnceLock<FontArc> = OnceLock::new();
+    FONT.get_or_init(|| load_font(&["segoeuib.ttf", "arialbd.ttf", "segoeui.ttf", "arial.ttf"]))
+}
+
+/// Строка глифов от (x, baseline): покрытие глифа смешиваем с пикселями вручную.
+fn glyphs(pm: &mut Pixmap, f: &FontArc, text: &str, x: f32, baseline: f32, size: f32, color: u32) {
+    let scale = PxScale::from(size);
+    let sf = f.as_scaled(scale);
+    let (w, h) = (pm.width() as i32, pm.height() as i32);
+    let (r, g, b) = (((color >> 16) & 0xFF) as f32, ((color >> 8) & 0xFF) as f32, (color & 0xFF) as f32);
+    let data = pm.data_mut();
+    let mut pen = x;
+    let mut prev = None;
+    for ch in text.chars() {
+        let id = f.glyph_id(ch);
+        if let Some(p) = prev { pen += sf.kern(p, id); }
+        let glyph = id.with_scale_and_position(scale, ab_glyph::point(pen, baseline));
+        pen += sf.h_advance(id);
+        prev = Some(id);
+        let Some(og) = f.outline_glyph(glyph) else { continue };
+        let bb = og.px_bounds();
+        og.draw(|gx, gy, cov| {
+            let (px, py) = (bb.min.x as i32 + gx as i32, bb.min.y as i32 + gy as i32);
+            if px < 0 || py < 0 || px >= w || py >= h || cov <= 0.0 { return; }
+            let i = ((py * w + px) * 4) as usize;
+            let k = 1.0 - cov.min(1.0);
+            for (c, v) in [r, g, b, 255.0].into_iter().enumerate() {
+                data[i + c] = (v * cov.min(1.0) + data[i + c] as f32 * k).round() as u8;
+            }
+        });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::editor::model::*;
+    use image::{Rgba, RgbaImage};
+
+    fn pt(x: f32, y: f32) -> Pt { Pt { x, y } }
+    fn doc(w: u32, h: u32) -> Doc { Doc::new(RgbaImage::from_pixel(w, h, Rgba([255, 255, 255, 255]))) }
+    fn doc_checker(w: u32, h: u32) -> Doc {
+        Doc::new(RgbaImage::from_fn(w, h, |x, y| if (x + y) % 2 == 0 { Rgba([0, 0, 0, 255]) } else { Rgba([255, 255, 255, 255]) }))
+    }
+
+    #[test]
+    fn render_keeps_size() { assert_eq!(doc(123, 45).render().dimensions(), (123, 45)); }
+
+    #[test]
+    fn rect_draws_color() {
+        let mut d = doc(50, 50);
+        d.push(Shape::Rect { a: pt(10.0, 10.0), b: pt(40.0, 40.0), w: 4.0, color: 0xFF0000 });
+        let img = d.render();
+        let p = img.get_pixel(10, 25).0;
+        assert!(p[0] > 200 && p[1] < 60, "{p:?}");
+        assert_eq!(img.get_pixel(25, 25).0, [255, 255, 255, 255]); // внутри пусто
+    }
+
+    #[test]
+    fn blur_destroys_detail() {
+        let mut d = doc_checker(64, 64);
+        d.push(Shape::Blur { a: pt(0.0, 0.0), b: pt(64.0, 64.0) });
+        let img = d.render();
+        assert_eq!(img.get_pixel(1, 0), img.get_pixel(0, 0));
+        assert_eq!(img.get_pixel(0, 1), img.get_pixel(0, 0));
+    }
+
+    #[test]
+    fn blur_reversed_corners() {
+        let mut d = doc_checker(40, 40);
+        d.push(Shape::Blur { a: pt(40.0, 40.0), b: pt(0.0, 0.0) });
+        let img = d.render();
+        assert_eq!(img.get_pixel(1, 0), img.get_pixel(0, 0));
+    }
+
+    #[test]
+    fn base_untouched() {
+        let mut d = doc(20, 20);
+        let before = d.base.clone();
+        d.push(Shape::Line { a: pt(0.0, 0.0), b: pt(20.0, 20.0), w: 3.0, color: 0 });
+        d.render();
+        assert_eq!(d.base, before);
+    }
+
+    #[test]
+    fn marker_is_translucent() {
+        let mut d = doc(40, 40);
+        d.push(Shape::Marker { pts: vec![pt(0.0, 20.0), pt(40.0, 20.0)], w: 4.0, color: 0x0000FF });
+        let p = d.render().get_pixel(20, 20).0;
+        assert!(p[2] > 200 && p[0] > 80 && p[0] < 230, "{p:?}"); // синий поверх белого, но белое просвечивает
+    }
+
+    #[test]
+    fn number_white_digit_on_color() {
+        let mut d = doc(60, 60);
+        d.push(Shape::Number { at: pt(30.0, 30.0), n: 1, r: 20.0, color: 0xFF0000 });
+        let img = d.render();
+        assert!(img.get_pixel(30 - 15, 30).0[1] < 60); // край круга — красный
+        let inside_white = img.enumerate_pixels()
+            .filter(|(x, y, _)| ((*x as f32 - 30.0).powi(2) + (*y as f32 - 30.0).powi(2)).sqrt() < 17.0)
+            .filter(|(_, _, p)| p.0[1] > 200)
+            .count();
+        assert!(inside_white > 5, "внутри круга нет белой цифры");
+    }
+
+    #[test]
+    fn text_draws_pixels() {
+        let mut d = doc(200, 60);
+        d.push(Shape::Text { at: pt(5.0, 5.0), text: "Привет".into(), size: 24.0, color: 0x000000 });
+        let dark = d.render().pixels().filter(|p| p.0[0] < 80).count();
+        assert!(dark > 50, "текст не нарисован: {dark}");
+    }
+
+    #[test]
+    fn arrow_has_head() {
+        let mut d = doc(100, 40);
+        d.push(Shape::Arrow { a: pt(5.0, 20.0), b: pt(95.0, 20.0), w: 2.0, color: 0x000000 });
+        let img = d.render();
+        // у острия наконечник шире линии
+        let col = |x| (0..40).filter(|&y| img.get_pixel(x, y).0[0] < 128).count();
+        assert!(col(88) > col(40) + 4, "{} vs {}", col(88), col(40));
+    }
+}
