@@ -60,6 +60,53 @@ pub fn snipping_prtscr_enabled() -> bool {
     if r == 0 { v == 1 } else { true }
 }
 
+/// Уровень белого для SDR-контента на мониторе (ползунок «Яркость SDR-контента»), в единицах scRGB
+/// (1.0 = 80 нит). Монитор — GDI-имя вида `\\.\DISPLAY1`. Не нашли или HDR выключен — 1.0.
+pub fn sdr_white_level(gdi_device: &str) -> f32 {
+    use windows_sys::Win32::Devices::Display::*;
+    let (mut np, mut nm) = (0u32, 0u32);
+    // SAFETY: размеры буферов от той же функции; структуры — простые C-структуры
+    unsafe {
+        if GetDisplayConfigBufferSizes(QDC_ONLY_ACTIVE_PATHS, &mut np, &mut nm) != 0 { return 1.0; }
+        let mut paths = vec![std::mem::zeroed::<DISPLAYCONFIG_PATH_INFO>(); np as usize];
+        let mut modes = vec![std::mem::zeroed::<DISPLAYCONFIG_MODE_INFO>(); nm as usize];
+        if QueryDisplayConfig(QDC_ONLY_ACTIVE_PATHS, &mut np, paths.as_mut_ptr(), &mut nm, modes.as_mut_ptr(), null_mut()) != 0 { return 1.0; }
+        for p in &paths[..np as usize] {
+            let mut src: DISPLAYCONFIG_SOURCE_DEVICE_NAME = std::mem::zeroed();
+            src.header = DISPLAYCONFIG_DEVICE_INFO_HEADER {
+                r#type: DISPLAYCONFIG_DEVICE_INFO_GET_SOURCE_NAME, size: size_of::<DISPLAYCONFIG_SOURCE_DEVICE_NAME>() as u32,
+                adapterId: p.sourceInfo.adapterId, id: p.sourceInfo.id,
+            };
+            if DisplayConfigGetDeviceInfo(&mut src.header) != 0 { continue; }
+            let len = src.viewGdiDeviceName.iter().position(|&c| c == 0).unwrap_or(32);
+            if String::from_utf16_lossy(&src.viewGdiDeviceName[..len]) != gdi_device { continue; }
+            let mut white: DISPLAYCONFIG_SDR_WHITE_LEVEL = std::mem::zeroed();
+            white.header = DISPLAYCONFIG_DEVICE_INFO_HEADER {
+                r#type: DISPLAYCONFIG_DEVICE_INFO_GET_SDR_WHITE_LEVEL, size: size_of::<DISPLAYCONFIG_SDR_WHITE_LEVEL>() as u32,
+                adapterId: p.targetInfo.adapterId, id: p.targetInfo.id,
+            };
+            if DisplayConfigGetDeviceInfo(&mut white.header) != 0 || white.SDRWhiteLevel == 0 { return 1.0; }
+            // MSDN: SDRWhiteLevel / 1000 * 80 нит, т.е. в scRGB это SDRWhiteLevel / 1000
+            return white.SDRWhiteLevel as f32 / 1000.0;
+        }
+        1.0
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sdr_white_unknown_monitor_is_default() { assert_eq!(sdr_white_level(r"\\.\DISPLAY99"), 1.0); }
+
+    #[test]
+    fn sdr_white_primary_is_sane() {
+        let w = sdr_white_level(r"\\.\DISPLAY1");
+        assert!((1.0..=6.25).contains(&w), "{w}"); // 80..500 нит
+    }
+}
+
 pub fn disable_snipping_prtscr() -> io::Result<()> {
     let (key, val) = (wide(KEYBOARD), wide(SNIP));
     let zero = 0u32;
