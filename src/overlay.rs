@@ -20,8 +20,9 @@ type Done = Rc<RefCell<Option<Box<dyn FnOnce(Outcome)>>>>;
 thread_local! {
     /// Куда поставить следующее создаваемое окно (физ. пиксели): берёт ловушка `window_attributes`.
     static PLACE: std::cell::Cell<Option<(i32, i32, u32, u32)>> = const { std::cell::Cell::new(None) };
-    /// Открытый оверлей: держим, чтобы окно жило, пока его не закроют (редактор работает в нём же).
-    static CURRENT: RefCell<Option<Overlay>> = const { RefCell::new(None) };
+    /// Окно оверлея одно на всю программу: создаётся при запуске (`prewarm`) и дальше только прячется
+    /// и показывается — новое окно Windows показывает с анимацией «выпрыгивания» и создаёт заметно дольше.
+    static WIN: RefCell<Option<Overlay>> = const { RefCell::new(None) };
 }
 
 /// Ловушка Slint на создание окна: оверлей сразу рождается на своём месте и своего размера,
@@ -35,9 +36,45 @@ pub fn window_attributes(a: slint::winit_030::winit::window::WindowAttributes) -
     }
 }
 
-/// Закрыть открытый оверлей, если есть.
+/// Выключить окну анимацию появления/скрытия (DWM).
+fn no_transitions(ui: &Overlay) {
+    use slint::winit_030::WinitWindowAccessor;
+    use slint::winit_030::winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    ui.window().with_winit_window(|w| {
+        if let Ok(RawWindowHandle::Win32(h)) = w.window_handle().map(|h| h.as_raw()) {
+            let on: i32 = 1;
+            // SAFETY: hwnd живой (окно winit), атрибут — BOOL, 4 байта
+            unsafe {
+                windows_sys::Win32::Graphics::Dwm::DwmSetWindowAttribute(
+                    h.hwnd.get() as _, windows_sys::Win32::Graphics::Dwm::DWMWA_TRANSITIONS_FORCEDISABLED as u32,
+                    (&on as *const i32).cast(), 4)
+            };
+        }
+    });
+}
+
+fn window() -> Overlay {
+    if let Some(w) = WIN.with(|w| w.borrow().as_ref().map(|w| w.clone_strong())) { return w; }
+    // создаём за экраном и сразу прячем: окно появилось, анимацию ему выключили, дальше показываем без неё
+    PLACE.with(|p| p.set(Some((-32000, -32000, 1, 1))));
+    let ui = Overlay::new().expect("окно оверлея");
+    let _ = ui.show();
+    PLACE.with(|p| p.set(None));
+    no_transitions(&ui);
+    let _ = ui.hide();
+    WIN.with(|w| *w.borrow_mut() = Some(ui.clone_strong()));
+    ui
+}
+
+/// Создать окно оверлея заранее, при запуске программы.
+pub fn prewarm() { let _ = window(); }
+
+/// Закрыть оверлей. Окно не уничтожаем, а прячем; кадр стираем, чтобы при следующем показе
+/// не мелькнул старый снимок.
 pub fn close() {
-    if let Some(w) = CURRENT.with(|c| c.borrow_mut().take()) { let _ = w.hide(); }
+    let Some(ui) = WIN.with(|w| w.borrow().as_ref().map(|w| w.clone_strong())) else { return };
+    let _ = ui.hide();
+    ui.set_shot(Image::default());
 }
 
 fn finish(done: &Done, o: Outcome) {
@@ -69,7 +106,7 @@ fn open_with(mode: Mode, settings: &Settings, done: Done) {
     };
     let (shot, mon) = match grabbed {
         Ok(v) => v,
-        Err(e) => { eprintln!("overlay: grab failed: {e}"); crate::tray::toast("RustShooter", &format!("Не удалось снять экран: {e}")); return finish(&done, Outcome::Cancelled); }
+        Err(e) => { crate::tray::toast("RustShooter", &format!("Не удалось снять экран: {e}")); return finish(&done, Outcome::Cancelled); }
     };
     let (w, h) = (shot.image.width(), shot.image.height());
     match mode {
@@ -91,8 +128,10 @@ fn open_with(mode: Mode, settings: &Settings, done: Done) {
     // на 1 px выше монитора: окно ровно во весь экран драйвер (NVIDIA/OpenGL) считает полноэкранной игрой —
     // монитор мигает и выключается HDR
     let wh = h + 1;
-    PLACE.with(|p| p.set(Some((ox, oy, w, wh))));
-    let ui = Overlay::new().expect("окно оверлея");
+    let ui = window();
+    ui.set_done(false);
+    ui.set_has_sel(false);
+    ui.set_sel(PxRect { x: 0, y: 0, w: 0, h: 0 });
     let buf = SharedPixelBuffer::<Rgba8Pixel>::clone_from_slice(shot.image.as_raw(), w, h);
     ui.set_shot(Image::from_rgba8(buf));
 
@@ -149,12 +188,10 @@ fn open_with(mode: Mode, settings: &Settings, done: Done) {
         });
     }
 
-    // окно ровно на прямоугольник кадра (если ловушка не сработала — двигаем после показа)
+    // окно ровно на прямоугольник кадра, ставим, пока оно спрятано
     ui.window().set_position(PhysicalPosition::new(ox, oy));
     ui.window().set_size(PhysicalSize::new(w, wh));
-    if let Err(e) = ui.show() { eprintln!("overlay: show failed: {e}"); }
-    PLACE.with(|p| p.set(None));
-    CURRENT.with(|c| *c.borrow_mut() = Some(ui));
+    if let Err(e) = ui.show() { crate::tray::toast("RustShooter", &format!("Оверлей не открылся: {e}")); }
 }
 
 #[cfg(test)]

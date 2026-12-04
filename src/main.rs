@@ -19,6 +19,8 @@ fn main() {
     // рисуем видеокартой (кадр 4K перерисовывается на каждое движение мыши); нет OpenGL — программно
     let sel = || slint::BackendSelector::new().with_winit_window_attributes_hook(overlay::window_attributes);
     if sel().renderer_name("femtovg".into()).select().is_err() { let _ = sel().renderer_name("software".into()).select(); }
+    rustshooter::capture::warm_up();
+    overlay::prewarm();
     tray::set_can_install(!install::is_installed() && !install::is_dev_build());
     let settings = SettingsWindow::new().expect("окно настроек");
     let weak = settings.as_weak();

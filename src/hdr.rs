@@ -46,19 +46,30 @@ pub fn tonemap(rgb: [f32; 3], sdr_white: f32) -> [u8; 3] {
     c.map(srgb)
 }
 
-/// Буфер RGBA16F (8 байт на пиксель, строки по `row_pitch` байт) → RGBA8.
+/// Буфер RGBA16F (8 байт на пиксель, строки по `row_pitch` байт) → RGBA8. Строки делим между ядрами:
+/// 4K-кадр в один поток — десятки миллисекунд, а это задержка перед появлением оверлея.
 pub fn hdr_to_rgba8(data: &[u8], width: u32, height: u32, row_pitch: usize, sdr_white: f32) -> RgbaImage {
-    let mut out = RgbaImage::new(width, height);
-    for y in 0..height {
-        let row = &data[y as usize * row_pitch..];
-        for x in 0..width {
-            let p = &row[x as usize * 8..x as usize * 8 + 8];
-            let ch = |i: usize| f16_fast(u16::from_le_bytes([p[i * 2], p[i * 2 + 1]]));
-            let [r, g, b] = tonemap([ch(0), ch(1), ch(2)], sdr_white);
-            out.put_pixel(x, y, image::Rgba([r, g, b, 255]));
+    let (w, h) = (width as usize, height as usize);
+    let mut out = vec![0u8; w * h * 4];
+    if w == 0 || h == 0 { return RgbaImage::new(width, height); }
+    let threads = std::thread::available_parallelism().map_or(4, |n| n.get()).min(16);
+    let rows_per = h.div_ceil(threads);
+    std::thread::scope(|sc| {
+        for (i, chunk) in out.chunks_mut(rows_per * w * 4).enumerate() {
+            sc.spawn(move || {
+                for (r, dst_row) in chunk.chunks_exact_mut(w * 4).enumerate() {
+                    let src = &data[(i * rows_per + r) * row_pitch..];
+                    for (x, d) in dst_row.chunks_exact_mut(4).enumerate() {
+                        let p = &src[x * 8..x * 8 + 8];
+                        let ch = |k: usize| f16_fast(u16::from_le_bytes([p[k * 2], p[k * 2 + 1]]));
+                        let [r, g, b] = tonemap([ch(0), ch(1), ch(2)], sdr_white);
+                        d.copy_from_slice(&[r, g, b, 255]);
+                    }
+                }
+            });
         }
-    }
-    out
+    });
+    RgbaImage::from_raw(width, height, out).expect("размер буфера совпадает")
 }
 
 #[cfg(test)]

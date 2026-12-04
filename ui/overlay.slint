@@ -33,15 +33,17 @@ export component Overlay inherits Window {
     // что показываем рамкой: выделение или окно под курсором
     private property <PxRect> r: has-sel || dragging ? sel : hover;
     private property <bool> any: r.w > 0 && r.h > 0;
+    // светлое «окно» в затемнении — только у выделения; окно под курсором лишь обводим рамкой
+    private property <bool> cut: (has-sel || dragging) && sel.w > 0 && sel.h > 0;
 
     // ровно по кадру: окно на 1 px выше монитора (см. overlay.rs)
     Image { x: 0; y: 0; width: shot.width * 1phx; height: shot.height * 1phx; source: shot; image-fit: fill; }
 
-    // затемнение 50% вне рамки (без рамки — весь экран)
-    Rectangle { x: 0; y: 0; width: 100%; height: any ? r.y * 1phx : root.height; background: #00000080; }
-    if any: Rectangle { x: 0; y: (r.y + r.h) * 1phx; width: 100%; height: root.height - self.y; background: #00000080; }
-    if any: Rectangle { x: 0; y: r.y * 1phx; width: r.x * 1phx; height: r.h * 1phx; background: #00000080; }
-    if any: Rectangle { x: (r.x + r.w) * 1phx; y: r.y * 1phx; width: root.width - self.x; height: r.h * 1phx; background: #00000080; }
+    // затемнение 50% сразу на весь экран, кроме выделения
+    Rectangle { x: 0; y: 0; width: 100%; height: cut ? sel.y * 1phx : root.height; background: #00000080; }
+    if cut: Rectangle { x: 0; y: (sel.y + sel.h) * 1phx; width: 100%; height: root.height - self.y; background: #00000080; }
+    if cut: Rectangle { x: 0; y: sel.y * 1phx; width: sel.x * 1phx; height: sel.h * 1phx; background: #00000080; }
+    if cut: Rectangle { x: (sel.x + sel.w) * 1phx; y: sel.y * 1phx; width: root.width - self.x; height: sel.h * 1phx; background: #00000080; }
 
     if any: Rectangle {
         x: r.x * 1phx - 1px; y: r.y * 1phx - 1px; width: r.w * 1phx + 2px; height: r.h * 1phx + 2px;

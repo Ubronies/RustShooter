@@ -2,8 +2,7 @@
 //! Все координаты — физические пиксели виртуального рабочего стола (процесс Per-Monitor DPI v2).
 use image::RgbaImage;
 use std::ptr::{null, null_mut};
-use windows_capture::dxgi_duplication_api::{DxgiDuplicationApi, DxgiDuplicationFormat};
-use windows_capture::monitor::Monitor;
+use std::cell::RefCell;
 use windows_sys::Win32::Foundation::{BOOL, HWND, LPARAM, POINT, RECT};
 use windows_sys::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_CLOAKED, DWMWA_EXTENDED_FRAME_BOUNDS};
 use windows_sys::Win32::Graphics::Gdi::*;
@@ -85,40 +84,98 @@ pub fn monitor_under_cursor() -> MonitorInfo {
 }
 
 /// Пиксели кадра DXGI → RGBA8. HDR (FP16 scRGB) переводим сами по уровню белого монитора.
-fn frame_to_rgba(data: &[u8], w: u32, h: u32, pitch: usize, fmt: DxgiDuplicationFormat, device: &str) -> RgbaImage {
-    if matches!(fmt, DxgiDuplicationFormat::Rgba16F) {
-        return crate::hdr::hdr_to_rgba8(data, w, h, pitch, crate::winsys::sdr_white_level(device));
-    }
-    let bgr = matches!(fmt, DxgiDuplicationFormat::Bgra8);
+fn frame_to_rgba(data: &[u8], w: u32, h: u32, pitch: usize, hdr: bool, device: &str) -> RgbaImage {
+    if hdr { return crate::hdr::hdr_to_rgba8(data, w, h, pitch, crate::winsys::sdr_white_level(device)); }
     let mut out = RgbaImage::new(w, h);
     for (y, row) in out.rows_mut().enumerate() {
         let src = &data[y * pitch..y * pitch + w as usize * 4];
-        for (px, s) in row.zip(src.chunks_exact(4)) {
-            px.0 = if bgr { [s[2], s[1], s[0], 255] } else { [s[0], s[1], s[2], 255] };
-        }
+        for (px, s) in row.zip(src.chunks_exact(4)) { px.0 = [s[2], s[1], s[0], 255]; }
     }
     out
+}
+
+/// Устройство Direct3D создаётся ~200 мс — держим одно на всю программу. Сам захват экрана
+/// (DuplicateOutput1, ~1 мс) открываем только на время снимка: постоянно открытый мешал бы играм.
+use windows::Win32::Graphics::Direct3D11::{ID3D11Device, ID3D11DeviceContext};
+struct Gpu { dev: ID3D11Device, ctx: ID3D11DeviceContext }
+
+thread_local! { static GPU: RefCell<Option<Gpu>> = const { RefCell::new(None) }; }
+
+/// Создать устройство заранее (при старте), чтобы первый снимок не ждал.
+pub fn warm_up() { let _ = with_gpu(|_| Ok(())); }
+
+fn with_gpu<T>(f: impl FnOnce(&Gpu) -> windows::core::Result<T>) -> Result<T, String> {
+    GPU.with(|g| {
+        let mut g = g.borrow_mut();
+        if g.is_none() {
+            let (dev, ctx) = windows_capture::d3d11::create_d3d_device().map_err(|e| format!("Direct3D: {e}"))?;
+            *g = Some(Gpu { dev, ctx });
+        }
+        let r = f(g.as_ref().expect("создано выше"));
+        // видеокарта сброшена (драйвер обновился, GPU сменился) — в следующий раз создадим заново
+        if r.is_err() { *g = None; }
+        r.map_err(|e| format!("DXGI: {e}"))
+    })
+}
+
+/// Сырой кадр монитора: (байты, ширина, высота, шаг строки, это FP16).
+fn duplicate(gpu: &Gpu, hmon: HMONITOR) -> windows::core::Result<(Vec<u8>, u32, u32, usize, bool)> {
+    use windows::Win32::Graphics::Direct3D11::*;
+    use windows::Win32::Graphics::Dxgi::Common::*;
+    use windows::Win32::Graphics::Dxgi::*;
+    use windows::core::Interface;
+    // SAFETY: COM-вызовы над живыми объектами; кадр отпускаем до Map, буфер Map читаем до Unmap
+    unsafe {
+        let adapter = gpu.dev.cast::<IDXGIDevice>()?.GetAdapter()?;
+        let output = (0..).map_while(|i| adapter.EnumOutputs(i).ok())
+            .find(|o| o.GetDesc().is_ok_and(|d| d.Monitor.0 == hmon))
+            .ok_or_else(|| windows::core::Error::from(DXGI_ERROR_NOT_FOUND))?
+            .cast::<IDXGIOutput6>()?;
+        // FP16 первым: на HDR-мониторе Windows отдаст его без своей (блёклой) конвертации
+        let dup = output.DuplicateOutput1(&gpu.dev, 0, &[DXGI_FORMAT_R16G16B16A16_FLOAT, DXGI_FORMAT_B8G8R8A8_UNORM])?;
+        let mut tex = None;
+        // первый кадр бывает «пустым» (LastPresentTime == 0) — даём ещё 4 попытки, потом берём что есть
+        for attempt in 0..5 {
+            let mut info = DXGI_OUTDUPL_FRAME_INFO::default();
+            let mut res: Option<IDXGIResource> = None;
+            match dup.AcquireNextFrame(33, &mut info, &mut res) {
+                Err(e) if e.code() == DXGI_ERROR_WAIT_TIMEOUT => continue,
+                Err(e) => return Err(e),
+                Ok(()) => {}
+            }
+            if info.LastPresentTime == 0 && attempt < 4 { dup.ReleaseFrame()?; continue; }
+            let src: ID3D11Texture2D = res.ok_or_else(|| windows::core::Error::from(DXGI_ERROR_NOT_FOUND))?.cast()?;
+            let mut d = D3D11_TEXTURE2D_DESC::default();
+            src.GetDesc(&mut d);
+            let sd = D3D11_TEXTURE2D_DESC {
+                MipLevels: 1, ArraySize: 1, SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+                Usage: D3D11_USAGE_STAGING, BindFlags: 0, CPUAccessFlags: D3D11_CPU_ACCESS_READ.0 as u32, MiscFlags: 0, ..d
+            };
+            let mut staging = None;
+            gpu.dev.CreateTexture2D(&sd, None, Some(&mut staging))?;
+            let staging = staging.ok_or_else(|| windows::core::Error::from(DXGI_ERROR_NOT_FOUND))?;
+            gpu.ctx.CopyResource(&staging, &src);
+            dup.ReleaseFrame()?;
+            tex = Some((staging, d));
+            break;
+        }
+        let (staging, d) = tex.ok_or_else(|| windows::core::Error::from(DXGI_ERROR_WAIT_TIMEOUT))?;
+        let mut m = D3D11_MAPPED_SUBRESOURCE::default();
+        gpu.ctx.Map(&staging, 0, D3D11_MAP_READ, 0, Some(&mut m))?;
+        let pitch = m.RowPitch as usize;
+        let data = std::slice::from_raw_parts(m.pData as *const u8, pitch * d.Height as usize).to_vec();
+        gpu.ctx.Unmap(&staging, 0);
+        Ok((data, d.Width, d.Height, pitch, d.Format == DXGI_FORMAT_R16G16B16A16_FLOAT))
+    }
 }
 
 pub fn grab_monitor(m: &MonitorInfo, with_cursor: bool) -> Result<Shot, String> {
     let c = ((m.rect.left + m.rect.right) / 2, (m.rect.top + m.rect.bottom) / 2);
     // SAFETY: точка внутри монитора
     let hmon = unsafe { MonitorFromPoint(POINT { x: c.0, y: c.1 }, MONITOR_DEFAULTTONEAREST) };
-    // Rgba16F первым: на HDR-мониторе Windows отдаст FP16, на обычном — Bgra8 (крейт добавляет его сам)
-    // shortcut: устройство D3D создаётся на каждый снимок (~десятки мс); держать открытым, если оверлей будет тормозить
-    let mut dup = DxgiDuplicationApi::new_options(Monitor::from_raw_hmonitor(hmon), &[DxgiDuplicationFormat::Rgba16F])
-        .map_err(|e| format!("DXGI: {e}"))?;
-    let mut image = None;
-    // первый кадр бывает «пустым» (LastPresentTime == 0) — даём ещё 4 попытки, потом берём что есть
-    for attempt in 0..5 {
-        let Ok(mut f) = dup.acquire_next_frame(33) else { continue };
-        if f.frame_info().LastPresentTime == 0 && attempt < 4 { continue; }
-        let mut b = f.buffer().map_err(|e| format!("DXGI: {e}"))?;
-        let (w, h, pitch, fmt) = (b.width(), b.height(), b.row_pitch() as usize, b.format());
-        image = Some(frame_to_rgba(b.as_raw_buffer(), w, h, pitch, fmt, &m.device));
-        break;
-    }
-    let mut image = image.ok_or("DXGI: кадр не получен")?;
+    // одна повторная попытка — на случай, если сохранённое устройство «протухло»
+    let (data, w, h, pitch, hdr) = with_gpu(|g| duplicate(g, hmon)).or_else(|_| with_gpu(|g| duplicate(g, hmon)))?;
+    let mut image = frame_to_rgba(&data, w, h, pitch, hdr, &m.device);
     if (image.width() as i32, image.height() as i32) != (m.rect.width(), m.rect.height()) {
         // shortcut: DXGI отдаёт повёрнутый монитор «лёжа»; поворот добавим, когда встретится портретный экран
         return Err(format!("размер кадра {}x{} не совпал с монитором {:?}", image.width(), image.height(), m.rect));
