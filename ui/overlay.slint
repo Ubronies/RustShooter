@@ -1,0 +1,114 @@
+// Оверлей выделения: замороженный кадр одного монитора (или всех), затемнение вне рамки, лупа.
+// Все координаты — в пикселях кадра (физических); в логические переводим через 1phx.
+import { Theme } from "theme.slint";
+
+export struct PxRect { x: int, y: int, w: int, h: int }
+
+export component Overlay inherits Window {
+    title: "RustShooter";
+    no-frame: true;
+    always-on-top: true;
+    background: black;
+    forward-focus: keys;
+
+    in property <image> shot;
+    in-out property <PxRect> sel;
+    in-out property <bool> has-sel;
+    // выделение закончено: лупа прячется, рамка фиксируется (дальше — редактор)
+    in-out property <bool> done;
+
+    pure callback window-at(int, int) -> PxRect;
+    pure callback color-at(int, int) -> string;
+    callback finished(PxRect);
+    // 0 — весь этот экран, 1 — все экраны, 2 — активное окно
+    callback menu(int);
+    callback cancel();
+
+    private property <int> mx: max(0, min(shot.width - 1, floor(ta.mouse-x / 1phx)));
+    private property <int> my: max(0, min(shot.height - 1, floor(ta.mouse-y / 1phx)));
+    private property <PxRect> hover: root.window-at(mx, my);
+    private property <bool> dragging;
+    private property <int> sx;
+    private property <int> sy;
+    // что показываем рамкой: выделение или окно под курсором
+    private property <PxRect> r: has-sel || dragging ? sel : hover;
+    private property <bool> any: r.w > 0 && r.h > 0;
+
+    Image { width: 100%; height: 100%; source: shot; image-fit: fill; }
+
+    // затемнение 50% вне рамки (без рамки — весь экран)
+    Rectangle { x: 0; y: 0; width: 100%; height: any ? r.y * 1phx : root.height; background: #00000080; }
+    if any: Rectangle { x: 0; y: (r.y + r.h) * 1phx; width: 100%; height: root.height - self.y; background: #00000080; }
+    if any: Rectangle { x: 0; y: r.y * 1phx; width: r.x * 1phx; height: r.h * 1phx; background: #00000080; }
+    if any: Rectangle { x: (r.x + r.w) * 1phx; y: r.y * 1phx; width: root.width - self.x; height: r.h * 1phx; background: #00000080; }
+
+    if any: Rectangle {
+        x: r.x * 1phx - 1px; y: r.y * 1phx - 1px; width: r.w * 1phx + 2px; height: r.h * 1phx + 2px;
+        border-width: 2px; border-color: Theme.accent;
+    }
+    if any && (has-sel || dragging): Rectangle {
+        x: r.x * 1phx; y: max(0px, r.y * 1phx - 26px);
+        width: size.preferred-width + 12px; height: 22px; border-radius: 4px; background: #000000b0;
+        size := Text { text: "\{r.w} × \{r.h}"; color: white; font-size: 12px; font-family: Theme.font; }
+    }
+
+    ContextMenuArea {
+        Menu {
+            MenuItem { title: "Весь этот экран"; activated => { root.menu(0); } }
+            MenuItem { title: "Все экраны"; activated => { root.menu(1); } }
+            MenuItem { title: "Активное окно"; activated => { root.menu(2); } }
+            MenuSeparator {}
+            MenuItem { title: "Отмена"; activated => { root.cancel(); } }
+        }
+        ta := TouchArea {
+            mouse-cursor: crosshair;
+            enabled: !done;
+            pointer-event(ev) => {
+                if ev.button != PointerEventButton.left { return; }
+                if ev.kind == PointerEventKind.down {
+                    root.sx = mx; root.sy = my; root.dragging = true; root.has-sel = false;
+                    root.sel = { x: mx, y: my, w: 0, h: 0 };
+                } else if ev.kind == PointerEventKind.up && root.dragging {
+                    root.dragging = false;
+                    // клик без протягивания — выбрать окно под курсором
+                    if root.sel.w < 4 && root.sel.h < 4 { root.sel = root.hover; }
+                    root.has-sel = root.sel.w > 0 && root.sel.h > 0;
+                    if root.has-sel { root.done = true; root.finished(root.sel); }
+                }
+            }
+            moved => {
+                if root.dragging {
+                    root.sel = { x: min(sx, mx), y: min(sy, my), w: abs(mx - sx) + 1, h: abs(my - sy) + 1 };
+                }
+            }
+        }
+    }
+
+    // лупа 8×: 15×15 пикселей вокруг курсора, координаты и цвет
+    if !done && ta.has-hover: Rectangle {
+        private property <length> off: 24px;
+        width: 128px; height: 160px;
+        x: ta.mouse-x + off + self.width > root.width ? ta.mouse-x - off - self.width : ta.mouse-x + off;
+        y: ta.mouse-y + off + self.height > root.height ? ta.mouse-y - off - self.height : ta.mouse-y + off;
+        background: #1b1b1bf0; border-radius: 6px; border-width: 1px; border-color: #ffffff40; clip: true;
+        Image {
+            x: 4px; y: 4px; width: 120px; height: 120px;
+            source: shot; image-rendering: pixelated; image-fit: fill;
+            source-clip-x: max(0, min(shot.width - 15, mx - 7));
+            source-clip-y: max(0, min(shot.height - 15, my - 7));
+            source-clip-width: 15; source-clip-height: 15;
+        }
+        // центральный пиксель: 8 логических px на пиксель кадра
+        Rectangle { x: 4px + 56px; y: 4px + 56px; width: 8px; height: 8px; border-width: 1px; border-color: white; }
+        Text { x: 6px; y: 128px; text: "\{mx}, \{my}"; color: white; font-size: 11px; font-family: Theme.font; }
+        Text { x: 6px; y: 143px; text: root.color-at(mx, my); color: white; font-size: 11px; font-family: Theme.font; }
+    }
+
+    keys := FocusScope {
+        key-pressed(ev) => {
+            if ev.text == Key.Escape { root.cancel(); return accept; }
+            if ev.text == Key.Return && root.has-sel { root.done = true; root.finished(root.sel); return accept; }
+            reject
+        }
+    }
+}

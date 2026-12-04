@@ -4,7 +4,7 @@ use std::path::PathBuf;
 use std::ptr::null_mut;
 use windows_sys::Win32::System::Com::CoTaskMemFree;
 use windows_sys::Win32::System::Registry::*;
-use windows_sys::Win32::UI::Shell::{FOLDERID_Pictures, FOLDERID_Videos, SHGetKnownFolderPath};
+use windows_sys::Win32::UI::Shell::{FOLDERID_LocalAppData, FOLDERID_Pictures, FOLDERID_RoamingAppData, FOLDERID_Videos, SHGetKnownFolderPath};
 use windows_sys::core::GUID;
 
 fn wide(s: &str) -> Vec<u16> { s.encode_utf16().chain([0]).collect() }
@@ -26,6 +26,9 @@ fn known_folder(id: &GUID) -> PathBuf {
 
 pub fn known_folder_pictures() -> PathBuf { known_folder(&FOLDERID_Pictures) }
 pub fn known_folder_videos() -> PathBuf { known_folder(&FOLDERID_Videos) }
+pub fn known_folder_local_appdata() -> PathBuf { known_folder(&FOLDERID_LocalAppData) }
+/// %APPDATA% от самой Windows: переменная окружения у процесса бывает странной (MSIX-песочница).
+pub fn known_folder_roaming_appdata() -> PathBuf { known_folder(&FOLDERID_RoamingAppData) }
 
 const RUN: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
 const KEYBOARD: &str = r"Control Panel\Keyboard";

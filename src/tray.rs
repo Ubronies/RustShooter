@@ -12,18 +12,21 @@ use windows_sys::Win32::UI::Shell::{Shell_NotifyIconW, NIF_ICON, NIF_INFO, NIF_M
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub enum TrayCmd { Click, Screenshot, Video, History, ToggleSilent, Settings, About, CheckUpdates, Quit }
+pub enum TrayCmd { Click, Screenshot, Video, History, ToggleSilent, Settings, About, CheckUpdates, Install, Quit }
 
 const CLASS: &str = "RustShooter.tray";
 const WM_TRAY: u32 = WM_APP + 1;
 /// Второй экземпляр просит первый открыть настройки.
 const WM_SHOW: u32 = WM_APP + 2;
+/// Просьба выйти от `--uninstall`.
+const WM_EXIT: u32 = WM_APP + 3;
 
 thread_local! {
     static HANDLER: RefCell<Option<Box<dyn Fn(TrayCmd)>>> = const { RefCell::new(None) };
     static WND: Cell<HWND> = const { Cell::new(null_mut()) };
     static TASKBAR: Cell<u32> = const { Cell::new(0) };
     static SILENT: Cell<bool> = const { Cell::new(false) };
+    static CAN_INSTALL: Cell<bool> = const { Cell::new(false) };
 }
 static MUTEX: AtomicPtr<core::ffi::c_void> = AtomicPtr::new(null_mut());
 
@@ -60,8 +63,23 @@ pub fn single() -> bool {
     }
 }
 
+/// Показывать ли в меню «Установить в систему».
+pub fn set_can_install(on: bool) { CAN_INSTALL.with(|c| c.set(on)); }
+
+/// Попросить уже запущенную копию выйти и подождать до 3 с, пока её окно исчезнет.
+pub fn ask_running_to_quit() {
+    let class = wide(CLASS);
+    for _ in 0..30 {
+        // SAFETY: имя класса — строка с NUL
+        let h = unsafe { FindWindowW(class.as_ptr(), null()) };
+        if h.is_null() { return; }
+        // SAFETY: окно чужое, но сообщение наше и без указателей
+        unsafe { PostMessageW(h, WM_EXIT, 0, 0) };
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
 /// Перед запуском новой версии: иначе она увидит занятый мьютекс и закроется.
-#[allow(dead_code)] // нужен обновлению (План 3)
 pub fn release() {
     let m = MUTEX.swap(null_mut(), Ordering::Relaxed);
     // SAFETY: хэндл наш, закрывается один раз (swap)
@@ -141,6 +159,7 @@ const MENU: &[(usize, &str, Option<TrayCmd>)] = &[
     (6, "О программе", Some(TrayCmd::About)),
     (7, "Проверить обновления", Some(TrayCmd::CheckUpdates)),
     (0, "", None),
+    (9, "Установить в систему", Some(TrayCmd::Install)),
     (8, "Выход", Some(TrayCmd::Quit)),
 ];
 
@@ -149,6 +168,7 @@ unsafe fn menu(h: HWND) {
         let m = CreatePopupMenu();
         for &(id, text, cmd) in MENU {
             if id == 0 { AppendMenuW(m, MF_SEPARATOR, 0, null()); continue; }
+            if cmd == Some(TrayCmd::Install) && !CAN_INSTALL.with(Cell::get) { continue; }
             let checked = cmd == Some(TrayCmd::ToggleSilent) && SILENT.with(Cell::get);
             let t = wide(text);
             AppendMenuW(m, MF_STRING | if checked { MF_CHECKED } else { 0 }, id, t.as_ptr());
@@ -166,6 +186,7 @@ unsafe fn menu(h: HWND) {
 unsafe extern "system" fn proc_(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT {
     match msg {
         WM_SHOW => send(TrayCmd::Settings),
+        WM_EXIT => send(TrayCmd::Quit),
         WM_TRAY => match l as u32 {
             WM_LBUTTONUP => send(TrayCmd::Click),
             WM_RBUTTONUP => unsafe { menu(h) },
