@@ -1,2 +1,5 @@
 /target
 *.old
+/.superpowers
+target/
+/spike/*.exe
