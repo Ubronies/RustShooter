@@ -1,0 +1,10 @@
+import { Theme } from "theme.slint";
+
+export component SettingsWindow inherits Window {
+    title: "RustShooter";
+    icon: @image-url("assets/logo.png");
+    preferred-width: 940px;
+    preferred-height: 650px;
+    background: Theme.backdrop;
+    Text { text: "Настройки появятся в Task 10"; color: Theme.text; font-family: Theme.font; }
+}

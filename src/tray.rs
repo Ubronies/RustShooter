@@ -1,0 +1,179 @@
+//! Значок в трее, меню, уведомления и один экземпляр программы. Win32 напрямую (схема из NetRusty):
+//! окно-невидимка ловит клики по значку и просьбу второго экземпляра открыть настройки.
+use std::cell::{Cell, RefCell};
+use std::ptr::{null, null_mut};
+use std::sync::atomic::{AtomicPtr, Ordering};
+use std::time::Duration;
+use windows_sys::Win32::Foundation::{CloseHandle, GetLastError, ERROR_ALREADY_EXISTS, HWND, LPARAM, LRESULT, POINT, WPARAM};
+use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows_sys::Win32::System::Registry::{RegGetValueW, HKEY_CURRENT_USER, RRF_RT_REG_DWORD};
+use windows_sys::Win32::System::Threading::CreateMutexW;
+use windows_sys::Win32::UI::Shell::{Shell_NotifyIconW, NIF_ICON, NIF_INFO, NIF_MESSAGE, NIF_TIP, NIIF_INFO, NIM_ADD, NIM_DELETE, NIM_MODIFY, NOTIFYICONDATAW};
+use windows_sys::Win32::UI::WindowsAndMessaging::*;
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum TrayCmd { Click, Screenshot, Video, History, ToggleSilent, Settings, About, CheckUpdates, Quit }
+
+const CLASS: &str = "RustShooter.tray";
+const WM_TRAY: u32 = WM_APP + 1;
+/// Второй экземпляр просит первый открыть настройки.
+const WM_SHOW: u32 = WM_APP + 2;
+
+thread_local! {
+    static HANDLER: RefCell<Option<Box<dyn Fn(TrayCmd)>>> = const { RefCell::new(None) };
+    static WND: Cell<HWND> = const { Cell::new(null_mut()) };
+    static TASKBAR: Cell<u32> = const { Cell::new(0) };
+    static SILENT: Cell<bool> = const { Cell::new(false) };
+}
+static MUTEX: AtomicPtr<core::ffi::c_void> = AtomicPtr::new(null_mut());
+
+fn wide(s: &str) -> Vec<u16> { s.encode_utf16().chain([0]).collect() }
+
+fn put(dst: &mut [u16], s: &str) {
+    let n = dst.len() - 1;
+    for (d, c) in dst.iter_mut().zip(s.encode_utf16().take(n).chain(std::iter::repeat(0))) { *d = c; }
+}
+
+fn data(h: HWND) -> NOTIFYICONDATAW {
+    // SAFETY: NOTIFYICONDATAW — простая C-структура, нули в ней допустимы
+    let mut d: NOTIFYICONDATAW = unsafe { std::mem::zeroed() };
+    (d.cbSize, d.hWnd, d.uID) = (size_of::<NOTIFYICONDATAW>() as u32, h, 1);
+    d
+}
+
+/// false — программа уже запущена: у неё открыты настройки, этому экземпляру надо выйти.
+pub fn single() -> bool {
+    let name = wide("RustShooter.single");
+    // SAFETY: имя — строка с NUL, атрибуты по умолчанию
+    unsafe {
+        let m = CreateMutexW(null(), 0, name.as_ptr());
+        if m.is_null() { return true; }
+        if GetLastError() != ERROR_ALREADY_EXISTS { MUTEX.store(m, Ordering::Relaxed); return true; }
+        CloseHandle(m);
+        let class = wide(CLASS);
+        let h = FindWindowW(class.as_ptr(), null());
+        if !h.is_null() {
+            AllowSetForegroundWindow(ASFW_ANY);
+            PostMessageW(h, WM_SHOW, 0, 0);
+        }
+        false
+    }
+}
+
+/// Перед запуском новой версии: иначе она увидит занятый мьютекс и закроется.
+#[allow(dead_code)] // нужен обновлению (План 3)
+pub fn release() {
+    let m = MUTEX.swap(null_mut(), Ordering::Relaxed);
+    // SAFETY: хэндл наш, закрывается один раз (swap)
+    if !m.is_null() { unsafe { CloseHandle(m); } }
+}
+
+/// Окно-невидимка и значок; вызывать в потоке UI. Команды приходят в `on_cmd` после текущего сообщения.
+pub fn install(on_cmd: impl Fn(TrayCmd) + 'static) {
+    HANDLER.with(|h| *h.borrow_mut() = Some(Box::new(on_cmd)));
+    let (class, tb) = (wide(CLASS), wide("TaskbarCreated"));
+    // SAFETY: строки живут до конца вызовов, класс регистрируется один раз за запуск
+    unsafe {
+        let inst = GetModuleHandleW(null());
+        let wc = WNDCLASSW { lpfnWndProc: Some(proc_), hInstance: inst, lpszClassName: class.as_ptr(), ..std::mem::zeroed() };
+        RegisterClassW(&wc);
+        let h = CreateWindowExW(0, class.as_ptr(), null(), 0, 0, 0, 0, 0, null_mut(), null_mut(), inst, null());
+        WND.with(|w| w.set(h));
+        TASKBAR.with(|t| t.set(RegisterWindowMessageW(tb.as_ptr())));
+        set_icon(h, NIM_ADD);
+    }
+}
+
+/// Галочка «Тихий режим» в меню.
+pub fn set_silent(on: bool) { SILENT.with(|s| s.set(on)); }
+
+/// Светлая панель задач → тёмный значок (id 3), тёмная → белый (id 2).
+fn light_taskbar() -> bool {
+    let (key, val) = (wide(r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize"), wide("SystemUsesLightTheme"));
+    let (mut v, mut n) = (0u32, 4u32);
+    // SAFETY: буфер на 4 байта под DWORD
+    let r = unsafe { RegGetValueW(HKEY_CURRENT_USER, key.as_ptr(), val.as_ptr(), RRF_RT_REG_DWORD, null_mut(), (&mut v as *mut u32).cast(), &mut n) };
+    r == 0 && v == 1
+}
+
+unsafe fn set_icon(h: HWND, op: u32) {
+    let mut d = data(h);
+    d.uFlags = NIF_ICON | NIF_MESSAGE | NIF_TIP;
+    d.uCallbackMessage = WM_TRAY;
+    let id: usize = if light_taskbar() { 3 } else { 2 };
+    // SAFETY: иконки положены в ресурсы build.rs; размер — как у значков трея
+    d.hIcon = unsafe { LoadImageW(GetModuleHandleW(null()), id as _, IMAGE_ICON, GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON), 0) } as _;
+    put(&mut d.szTip, "RustShooter");
+    unsafe { Shell_NotifyIconW(op, &d) };
+}
+
+/// Уведомление у значка; без значка — молча ничего.
+pub fn toast(title: &str, text: &str) {
+    let h = WND.with(Cell::get);
+    if h.is_null() { return; }
+    let mut d = data(h);
+    (d.uFlags, d.dwInfoFlags) = (NIF_INFO, NIIF_INFO);
+    put(&mut d.szInfoTitle, title);
+    put(&mut d.szInfo, text);
+    // SAFETY: d заполнена для нашего окна и значка
+    unsafe { Shell_NotifyIconW(NIM_MODIFY, &d) };
+}
+
+/// Убрать значок при выходе: иначе он висит в трее до наведения мыши.
+pub fn remove() {
+    let h = WND.with(Cell::get);
+    // SAFETY: тот же значок, что добавлен в install
+    if !h.is_null() { unsafe { Shell_NotifyIconW(NIM_DELETE, &data(h)) }; }
+}
+
+/// Команду выполняем после текущего сообщения: изнутри оконной процедуры Slint не трогаем.
+fn send(cmd: TrayCmd) {
+    slint::Timer::single_shot(Duration::ZERO, move || HANDLER.with(|h| if let Some(f) = h.borrow().as_ref() { f(cmd) }));
+}
+
+const MENU: &[(usize, &str, Option<TrayCmd>)] = &[
+    (1, "Сделать скриншот\tPrtScr", Some(TrayCmd::Screenshot)),
+    (2, "Записать видео\tCtrl+Shift+PrtScr", Some(TrayCmd::Video)),
+    (0, "", None),
+    (3, "История", Some(TrayCmd::History)),
+    (4, "Тихий режим", Some(TrayCmd::ToggleSilent)),
+    (5, "Настройки", Some(TrayCmd::Settings)),
+    (6, "О программе", Some(TrayCmd::About)),
+    (7, "Проверить обновления", Some(TrayCmd::CheckUpdates)),
+    (0, "", None),
+    (8, "Выход", Some(TrayCmd::Quit)),
+];
+
+unsafe fn menu(h: HWND) {
+    unsafe {
+        let m = CreatePopupMenu();
+        for &(id, text, cmd) in MENU {
+            if id == 0 { AppendMenuW(m, MF_SEPARATOR, 0, null()); continue; }
+            let checked = cmd == Some(TrayCmd::ToggleSilent) && SILENT.with(Cell::get);
+            let t = wide(text);
+            AppendMenuW(m, MF_STRING | if checked { MF_CHECKED } else { 0 }, id, t.as_ptr());
+        }
+        let mut p = POINT { x: 0, y: 0 };
+        GetCursorPos(&mut p);
+        SetForegroundWindow(h); // без этого меню не закрывается кликом мимо
+        let id = TrackPopupMenu(m, TPM_RETURNCMD | TPM_RIGHTBUTTON, p.x, p.y, 0, h, null()) as usize;
+        DestroyMenu(m);
+        PostMessageW(h, WM_NULL, 0, 0); // MSDN: иначе меню при следующем вызове может не закрыться
+        if let Some(cmd) = MENU.iter().find(|e| e.0 == id && id != 0).and_then(|e| e.2) { send(cmd); }
+    }
+}
+
+unsafe extern "system" fn proc_(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT {
+    match msg {
+        WM_SHOW => send(TrayCmd::Settings),
+        WM_TRAY => match l as u32 {
+            WM_LBUTTONUP => send(TrayCmd::Click),
+            WM_RBUTTONUP => unsafe { menu(h) },
+            _ => {}
+        },
+        WM_SETTINGCHANGE => unsafe { set_icon(h, NIM_MODIFY) }, // могла смениться тема панели задач
+        m if m != 0 && m == TASKBAR.with(Cell::get) => unsafe { set_icon(h, NIM_ADD) },
+        _ => return unsafe { DefWindowProcW(h, msg, w, l) },
+    }
+    0
+}
