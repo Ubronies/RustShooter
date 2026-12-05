@@ -79,12 +79,19 @@ pub fn ocr(img: &RgbaImage) -> Result<String, String> {
     let e = |e: windows::core::Error| e.message().to_string();
     let engine = OcrEngine::TryCreateFromUserProfileLanguages().map_err(|_| "в Windows не установлен язык распознавания".to_string())?;
     let max = OcrEngine::MaxImageDimension().map_err(e)?;
-    // мелкий шрифт распознаётся лучше увеличенным; огромные кадры уменьшаем до предела движка
-    let k = if img.width().max(img.height()) < 800 { 2.0 } else { 1.0f32 }.min(max as f32 / img.width().max(img.height()) as f32);
+    // движок уверенно читает буквы от ~20 px: экранный шрифт увеличиваем втрое, огромные кадры — до предела движка
+    let k = 3.0f32.min(max as f32 / img.width().max(img.height()) as f32);
     let img = if k != 1.0 {
         image::imageops::resize(img, (img.width() as f32 * k) as u32, (img.height() as f32 * k) as u32, image::imageops::FilterType::CatmullRom)
     } else { img.clone() };
-    let bgra: Vec<u8> = img.as_raw().chunks_exact(4).flat_map(|p| [p[2], p[1], p[0], 255]).collect();
+    // светлое на тёмном (тёмные темы) движок путает — переворачиваем в тёмное на светлом
+    let luma = |p: &[u8]| (p[0] as u32 * 3 + p[1] as u32 * 6 + p[2] as u32) / 10;
+    let dark = img.as_raw().chunks_exact(4).map(|p| luma(p) as u64).sum::<u64>() / (img.width() as u64 * img.height() as u64).max(1) < 128;
+    let bgra: Vec<u8> = img.as_raw().chunks_exact(4).flat_map(|p| {
+        let v = luma(p) as u8;
+        let v = if dark { 255 - v } else { v };
+        [v, v, v, 255]
+    }).collect();
     let buf = CryptographicBuffer::CreateFromByteArray(&bgra).map_err(e)?;
     let bmp = SoftwareBitmap::CreateCopyFromBuffer(&buf, BitmapPixelFormat::Bgra8, img.width() as i32, img.height() as i32).map_err(e)?;
     let res = engine.RecognizeAsync(&bmp).map_err(e)?.join().map_err(e)?;
@@ -160,5 +167,15 @@ mod tests {
         let img = d.render();
         let t = std::thread::spawn(move || ocr(&img)).join().unwrap().unwrap();
         assert!(t.to_lowercase().contains("hello"), "{t:?}");
+    }
+    /// Тёмная тема и мелкий шрифт на широком кадре — как Блокнот на 1440p.
+    #[test]
+    fn ocr_reads_small_light_text_on_dark() {
+        use rustshooter::editor::{Doc, Pt, Shape};
+        let mut d = Doc::new(image::RgbaImage::from_pixel(900, 120, image::Rgba([40, 40, 40, 255])));
+        d.push(Shape::Text { at: Pt { x: 8.0, y: 10.0 }, text: "Hello world RustShooter 12345".into(), size: 13.0, color: 0xD0D0D0 });
+        let img = d.render();
+        let t = std::thread::spawn(move || ocr(&img)).join().unwrap().unwrap();
+        assert!(t.contains("Hello world RustShooter 12345"), "{t:?}");
     }
 }
