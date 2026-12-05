@@ -2,7 +2,7 @@
 use crate::{flow, overlay, tray, Cfg, PickPanel, SettingsWindow, Theme};
 use rustshooter::filename::{self, NameCtx, PRESETS};
 use rustshooter::hotkeys::{self, Action};
-use rustshooter::settings::{Hotkeys, ImageFormat, Settings, TrayClick};
+use rustshooter::settings::{CamSize, Hotkeys, ImageFormat, Settings, TrayClick, VideoQuality};
 use rustshooter::winsys;
 use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
 use std::path::PathBuf;
@@ -73,6 +73,50 @@ fn preview(template: &str) -> String {
     format!("{}.{}", filename::render(template, &ctx), rustshooter::output::ext(flow::settings().format))
 }
 
+/// Строка списка устройства: 0 «Выключено», 1 «По умолчанию», дальше устройства.
+fn device_index(choice: &Option<String>, ids: &[String]) -> i32 {
+    match choice {
+        None => 0,
+        Some(id) => ids.iter().position(|x| x == id).map_or(1, |i| i as i32 + 2),
+    }
+}
+
+fn device_choice(i: i32, ids: &[String]) -> Option<String> {
+    if i <= 0 { return None; }
+    Some((i as usize).checked_sub(2).and_then(|k| ids.get(k)).cloned().unwrap_or_default())
+}
+
+const QUALITY: [VideoQuality; 5] = [VideoQuality::Hd720, VideoQuality::FullHd30, VideoQuality::FullHd60, VideoQuality::Qhd60, VideoQuality::Uhd60];
+const CAM_SIZE: [CamSize; 3] = [CamSize::S, CamSize::M, CamSize::L];
+
+thread_local! {
+    /// id устройств в порядке списков окна: микрофоны, выходы звука, камеры
+    /// None — вкладку «Видео» ещё не открывали: списков нет, и `read` не трогает выбор устройств
+    static DEVS: std::cell::RefCell<Option<[Vec<String>; 3]>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Перечитать устройства и выставить списки по текущим настройкам.
+fn refresh_devices(cfg: &Cfg, s: &Settings) {
+    use rustshooter::record::{audio, camera};
+    let audio_opts = |list: &[(String, String)]| strings(["Выключено".to_string(), "По умолчанию".to_string()].into_iter().chain(list.iter().map(|d| d.1.clone())));
+    let (mics, outs, cams) = (audio::devices(true), audio::devices(false), camera::devices());
+    cfg.set_mic_options(audio_opts(&mics));
+    cfg.set_sys_options(audio_opts(&outs));
+    cfg.set_cam_options(strings(std::iter::once("Не подключена".to_string()).chain(cams.iter().map(|d| d.1.clone()))));
+    let ids = |l: &[(String, String)]| l.iter().map(|d| d.0.clone()).collect::<Vec<_>>();
+    let ids = [ids(&mics), ids(&outs), ids(&cams)];
+    cfg.set_mic(device_index(&s.mic, &ids[0]));
+    cfg.set_sys(device_index(&s.system_audio, &ids[1]));
+    // у камеры нет «По умолчанию»: 0 — не подключена; пропавшая камера — тоже 0
+    cfg.set_cam(s.camera.as_ref().and_then(|c| ids[2].iter().position(|x| x == c)).map_or(0, |i| i as i32 + 1));
+    DEVS.with(|d| *d.borrow_mut() = Some(ids));
+}
+
+fn preview_video(template: &str) -> String {
+    let ctx = NameCtx { now: chrono::Local::now().naive_local(), counter: 1, window_title: "" };
+    format!("{}.mp4", filename::render(template, &ctx))
+}
+
 /// Все значения настроек — в окно.
 fn fill(cfg: &Cfg, s: &Settings) {
     cfg.set_silent(s.silent);
@@ -91,6 +135,14 @@ fn fill(cfg: &Cfg, s: &Settings) {
     cfg.set_always_editor(s.always_editor);
     cfg.set_remember_area(s.remember_area);
     cfg.set_show_cursor(s.show_cursor);
+    cfg.set_video_quality(QUALITY.iter().position(|q| *q == s.video_quality).unwrap_or(1) as i32);
+    cfg.set_record_immediately(s.record_immediately);
+    cfg.set_mute_warning(s.mute_warning);
+    cfg.set_cam_size(CAM_SIZE.iter().position(|c| *c == s.cam_size).unwrap_or(1) as i32);
+    cfg.set_hl_cursor(s.highlight_cursor);
+    cfg.set_hl_clicks(s.highlight_clicks);
+    cfg.set_video_dir(s.video_dir.to_string_lossy().as_ref().into());
+    cfg.set_video_name(s.video_name.as_str().into());
 }
 
 /// Простые поля (галочки, списки) из окна — в настройки.
@@ -108,6 +160,18 @@ fn read(cfg: &Cfg, s: &mut Settings) {
     s.always_editor = cfg.get_always_editor();
     s.remember_area = cfg.get_remember_area();
     s.show_cursor = cfg.get_show_cursor();
+    s.video_quality = QUALITY[cfg.get_video_quality().clamp(0, 4) as usize];
+    s.record_immediately = cfg.get_record_immediately();
+    s.mute_warning = cfg.get_mute_warning();
+    s.cam_size = CAM_SIZE[cfg.get_cam_size().clamp(0, 2) as usize];
+    s.highlight_cursor = cfg.get_hl_cursor();
+    s.highlight_clicks = cfg.get_hl_clicks();
+    DEVS.with(|d| {
+        let Some(d) = d.borrow().clone() else { return };
+        s.mic = device_choice(cfg.get_mic(), &d[0]);
+        s.system_audio = device_choice(cfg.get_sys(), &d[1]);
+        s.camera = (cfg.get_cam() as usize).checked_sub(1).and_then(|i| d[2].get(i)).cloned();
+    });
 }
 
 /// Зарегистрировать хоткеи из текущих настроек; ошибки — под полями.
@@ -208,6 +272,22 @@ pub fn setup(w: &SettingsWindow) -> impl Fn() + 'static {
         if let Some(w) = ww.upgrade() { w.global::<Cfg>().set_shot_name(t); }
     });
     cfg.on_preview_name(|t| preview(&t).into());
+    cfg.on_preview_video(|t| preview_video(&t).into());
+    let ww = w.as_weak();
+    cfg.on_set_video_name(move |t| {
+        flow::update(|s| s.video_name = t.to_string());
+        if let Some(w) = ww.upgrade() { w.global::<Cfg>().set_video_name(t); }
+    });
+    let ww = w.as_weak();
+    cfg.on_browse_video_folder(move || {
+        let Some(w) = ww.upgrade() else { return };
+        if let Some(p) = pick_folder(overlay::hwnd_of(w.window()), &flow::settings().video_dir) {
+            flow::update(|s| s.video_dir = p.clone());
+            w.global::<Cfg>().set_video_dir(p.to_string_lossy().as_ref().into());
+        }
+    });
+    let ww = w.as_weak();
+    cfg.on_refresh_devices(move || { if let Some(w) = ww.upgrade() { refresh_devices(&w.global::<Cfg>(), &flow::settings()); } });
     cfg.on_bad_chars(|t| filename::invalid_chars(&t).into_iter().map(|c| format!("{c} ")).collect::<String>().trim_end().into());
 
     let ww = w.as_weak();
@@ -217,6 +297,7 @@ pub fn setup(w: &SettingsWindow) -> impl Fn() + 'static {
         w.global::<Theme>().set_dark(dark);
         let cfg = w.global::<Cfg>();
         fill(&cfg, &flow::settings());
+        if w.get_page() == 3 { refresh_devices(&cfg, &flow::settings()); }
         cfg.set_prtscr_taken(winsys::snipping_prtscr_enabled() || cfg.get_prtscr_relogin());
         let _ = w.show();
         w.set_mica(window_chrome(w.window(), dark));
@@ -302,6 +383,19 @@ mod tests {
         assert_eq!(vk_of("\u{F731}"), Some(0x2C), "PrtScr");
         assert_eq!(vk_of("\u{F704}"), Some(0x70), "F1");
         assert_eq!(vk_of("\u{10}"), None, "одиночный Shift — не клавиша");
+    }
+
+    #[test]
+    fn device_choice_roundtrip() {
+        let ids = vec!["mic-a".to_string(), "mic-b".to_string()];
+        // строки списка: «Выключено», «По умолчанию», затем устройства
+        assert_eq!(device_index(&None, &ids), 0);
+        assert_eq!(device_index(&Some(String::new()), &ids), 1);
+        assert_eq!(device_index(&Some("mic-b".into()), &ids), 3);
+        assert_eq!(device_index(&Some("пропал".into()), &ids), 1, "пропавшее устройство — «По умолчанию»");
+        for i in 0..4 { assert_eq!(device_index(&device_choice(i, &ids), &ids), i); }
+        assert_eq!(device_choice(1, &ids), Some(String::new()));
+        assert_eq!(device_choice(2, &ids), Some("mic-a".into()));
     }
 
     #[test]
