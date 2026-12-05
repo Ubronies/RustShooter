@@ -25,7 +25,7 @@ export component RecordPanel inherits Window {
     always-on-top: true;
     background: Theme.card;
     // размер — как PANEL в record_ui.rs
-    width: 268px;
+    width: 300px;
     height: message != "" ? 84px : 48px;
     // false — область выбрана, ждём «Старт»
     in property <bool> started;
@@ -70,14 +70,20 @@ export component RecordPanel inherits Window {
             }
             if !root.started: GlyphButton { glyph: "\u{E768}"; tint: #e5483b; tip: "Старт"; clicked => { root.begin(); } }
             if !root.started: GlyphButton { glyph: "\u{E711}"; tip: "Отмена"; clicked => { root.cancel(); } }
+            // «Стоп» — у таймера, «Отменить» — в самом конце, за карандашом и чертой: не промахнуться одним в другой
+            if root.started: GlyphButton { glyph: "\u{E71A}"; tint: #e5483b; tip: "Стоп (Ctrl+Shift+PrtScr)"; clicked => { root.stop(); } }
             if root.started: GlyphButton { glyph: root.paused ? "\u{E768}" : "\u{E769}"; tip: "Пауза (Shift+Pause)"; clicked => { root.toggle-pause(); } }
             if root.started && root.has-mic: GlyphButton { glyph: root.muted ? "\u{F781}" : "\u{E720}"; checked: root.muted; tip: "Микрофон"; clicked => { root.toggle-mute(); } }
             if root.started: GlyphButton { glyph: "\u{EE56}"; checked: root.drawing; tip: "Рисовать (Ctrl+Shift+D)"; clicked => { root.toggle-draw(); } }
-            if root.started: GlyphButton { glyph: "\u{E71A}"; tint: #e5483b; tip: "Стоп (Ctrl+Shift+PrtScr)"; clicked => { root.stop(); } }
+            if root.started: Rectangle {
+                width: 9px;
+                Rectangle { width: 1px; height: 20px; background: Theme.card-stroke; }
+            }
+            if root.started: GlyphButton { glyph: "\u{E711}"; tip: "Отменить запись — ничего не сохранять"; clicked => { root.cancel(); } }
         }
         if root.message != "": Text {
             text: root.message; color: Theme.text; font-family: Theme.font; font-size: Theme.caption;
-            wrap: word-wrap; width: 260px;
+            wrap: word-wrap; width: 288px;
         }
     }
     Rectangle { border-width: 1px; border-color: Theme.card-stroke; }

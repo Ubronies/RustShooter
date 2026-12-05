@@ -15,7 +15,7 @@ fn report(text: &str, manual: bool) {
 
 fn ask(text: &str) -> bool {
     use windows_sys::Win32::UI::WindowsAndMessaging::*;
-    let w = |s: &str| s.encode_utf16().chain([0]).collect::<Vec<u16>>();
+    let w = rustshooter::winsys::wide;
     let (t, c) = (w(text), w("RustShooter"));
     // SAFETY: строки с NUL, окна-владельца нет
     unsafe { MessageBoxW(std::ptr::null_mut(), t.as_ptr(), c.as_ptr(), MB_YESNO | MB_ICONQUESTION | MB_TOPMOST | MB_SETFOREGROUND) == IDYES }

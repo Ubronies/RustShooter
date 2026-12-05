@@ -140,7 +140,8 @@ impl Default for Settings {
 
 impl Settings {
     pub fn path() -> PathBuf {
-        PathBuf::from(std::env::var_os("APPDATA").unwrap_or_default()).join("RustShooter").join("settings.json")
+        // папка от самой Windows: переменная APPDATA бывает пустой, и тогда путь стал бы относительным
+        crate::winsys::known_folder_roaming_appdata().join("RustShooter").join("settings.json")
     }
 
     pub fn load() -> Settings { Self::load_from(&Self::path()) }

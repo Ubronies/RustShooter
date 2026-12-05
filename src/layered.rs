@@ -16,7 +16,7 @@ impl Layered {
 
     /// `extra` — добавочные стили; без WS_EX_TRANSPARENT окно ловит мышь там, где альфа не ноль.
     pub fn with(class: &str, extra: u32, proc_: WndProcFn) -> Option<Layered> {
-        let class: Vec<u16> = class.encode_utf16().chain([0]).collect();
+        let class = rustshooter::winsys::wide(class);
         // SAFETY: класс регистрируется повторно без вреда (ошибка «уже есть» игнорируется), строки живут до конца
         let h = unsafe {
             let inst = GetModuleHandleW(null());

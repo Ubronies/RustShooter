@@ -50,7 +50,7 @@ pub fn https_get(url: &str) -> Result<Vec<u8>, String> {
     use windows_sys::Win32::Networking::WinHttp::*;
     let rest = url.strip_prefix("https://").ok_or("только https")?;
     let (host, path) = rest.split_once('/').map_or((rest, "/".to_string()), |(h, p)| (h, format!("/{p}")));
-    let w = |s: &str| s.encode_utf16().chain([0]).collect::<Vec<u16>>();
+    let w = crate::winsys::wide;
     let (agent, host_w, path_w, get) = (w("RustShooter"), w(host), w(&path), w("GET"));
     let hdr = w("Accept: application/vnd.github+json\r\n");
     struct H(*mut core::ffi::c_void);

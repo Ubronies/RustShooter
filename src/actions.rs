@@ -7,7 +7,7 @@ use slint::{ComponentHandle, Image, PhysicalPosition, PhysicalSize, Rgba8Pixel, 
 use std::cell::RefCell;
 use std::path::PathBuf;
 
-fn wide(s: &str) -> Vec<u16> { s.encode_utf16().chain([0]).collect() }
+use rustshooter::winsys::wide;
 
 /// Формат по расширению файла; без расширения — по выбранному в диалоге фильтру (1-based).
 fn format_for(p: &std::path::Path, filter: u32) -> ImageFormat {

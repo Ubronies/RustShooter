@@ -11,6 +11,7 @@ export component HistoryWindow inherits Window {
     default-font-family: Theme.font;
     in property <[image]> shots;
     in property <string> status;
+    in property <bool> loading;
     callback copy(int);
     callback edit(int);
     callback open-folder();
@@ -37,7 +38,7 @@ export component HistoryWindow inherits Window {
             Button { text: "Папка"; glyph: "\u{E838}"; clicked => { root.open-folder(); } }
         }
         if shots.length == 0: Rectangle {
-            Caption { text: "Пока пусто: здесь появятся последние 20 скриншотов."; }
+            Caption { text: root.loading ? "Загружаю…" : "Пока пусто: здесь появятся последние 20 скриншотов."; }
         }
         if shots.length > 0: ScrollView {
             content-height: ceil(shots.length / cols) * (cell-h + gap);

@@ -10,7 +10,7 @@ use std::path::PathBuf;
 /// Тёмная тема приложений в Windows (Параметры → Персонализация → Цвета).
 pub fn system_dark() -> bool {
     use windows_sys::Win32::System::Registry::{RegGetValueW, HKEY_CURRENT_USER, RRF_RT_REG_DWORD};
-    let w = |s: &str| s.encode_utf16().chain([0]).collect::<Vec<u16>>();
+    let w = rustshooter::winsys::wide;
     let (key, name) = (w(r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize"), w("AppsUseLightTheme"));
     let (mut light, mut size) = (1u32, 4u32);
     // SAFETY: строки с NUL, выход — DWORD на 4 байта

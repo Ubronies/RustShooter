@@ -29,6 +29,13 @@ pub fn finish_or_cleanup(r: Result<(), String>, path: &Path) -> Result<PathBuf, 
     }
 }
 
+/// Итог остановки: файл дописан и кадры были — он нужен, даже если посреди записи случился сбой (тогда текст сбоя).
+fn outcome(fin: Result<(), String>, error: Option<String>, got_frames: bool) -> Result<Option<String>, String> {
+    fin?;
+    if !got_frames { return Err(error.unwrap_or_else(|| "не пришло ни одного кадра".into())); }
+    Ok(error)
+}
+
 /// Общее для потока кадров и потока звука.
 struct Inner {
     enc: Option<VideoEncoder>,
@@ -217,8 +224,15 @@ impl Recording {
     /// Кодировщик или захват сломались посреди записи.
     pub fn error(&self) -> Option<String> { self.inner.lock().unwrap().error.clone() }
 
-    /// Остановить и дописать файл. Ошибка — файл удалён.
-    pub fn stop(mut self) -> Result<PathBuf, String> {
+    /// Отменить: остановить и ничего не оставить на диске.
+    pub fn cancel(self) {
+        let path = self.path.clone();
+        let _ = self.stop();
+        let _ = std::fs::remove_file(path);
+    }
+
+    /// Остановить и дописать файл. Ok — путь и, если запись прервалась сбоем, его текст; Err — файл удалён.
+    pub fn stop(mut self) -> Result<(PathBuf, Option<String>), String> {
         self.stop.store(true, Ordering::Relaxed);
         if let Some(a) = self.audio.take() { let _ = a.join(); }
         if let Some(c) = self.capture.take() { let _ = c.stop(); }
@@ -230,13 +244,12 @@ impl Recording {
                 // последний кадр ещё раз — длина видео равна длине записи
                 if let Some((t, f)) = &i.last && *t < end { let _ = enc.send_frame_buffer(f, end); }
                 let fin = enc.finish().map_err(|e| e.to_string());
-                if let Some(e) = i.error.take() { Err(e) }
-                else if i.last.is_none() { fin.and(Err("не пришло ни одного кадра".to_string())) }
-                else { fin }
+                outcome(fin, i.error.take(), i.last.is_some())
             }
         };
         drop(i);
-        finish_or_cleanup(r, &self.path)
+        let warn = r.as_ref().ok().cloned().flatten();
+        finish_or_cleanup(r.map(drop), &self.path).map(|p| (p, warn))
     }
 }
 
@@ -289,5 +302,15 @@ mod tests {
         std::fs::write(&p, b"ok").unwrap();
         assert_eq!(finish_or_cleanup(Ok(()), &p), Ok(p.clone()));
         assert!(p.exists());
+    }
+
+    #[test]
+    fn mid_recording_error_keeps_finished_file() {
+        // сбой на 20-й минуте, но файл дописан — запись остаётся, ошибка уходит предупреждением
+        assert_eq!(outcome(Ok(()), Some("кодировщик".into()), true), Ok(Some("кодировщик".into())));
+        assert_eq!(outcome(Ok(()), None, true), Ok(None));
+        // файл не дописался или кадров нет — удалять
+        assert!(outcome(Err("диск полон".into()), None, true).is_err());
+        assert!(outcome(Ok(()), None, false).is_err());
     }
 }

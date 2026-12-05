@@ -30,7 +30,7 @@ thread_local! {
 }
 static MUTEX: AtomicPtr<core::ffi::c_void> = AtomicPtr::new(null_mut());
 
-fn wide(s: &str) -> Vec<u16> { s.encode_utf16().chain([0]).collect() }
+use rustshooter::winsys::wide;
 
 fn put(dst: &mut [u16], s: &str) {
     let n = dst.len() - 1;
@@ -175,7 +175,28 @@ const MENU: &[(usize, &str, Option<TrayCmd>)] = &[
     (8, "Выход", Some(TrayCmd::Quit)),
 ];
 
+/// Меню в цвет панели задач, как у значков Windows. Документированного способа нет: uxtheme.dll
+/// по номерам — 135 SetPreferredAppMode (2 — тёмные, 3 — светлые), 136 FlushMenuThemes. Нет функций — меню светлое.
+fn theme_menus() {
+    use windows_sys::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
+    let dll = wide("uxtheme.dll");
+    // SAFETY: системная библиотека; сигнатуры функций по номерам стабильны с Windows 10 1903
+    unsafe {
+        let m = LoadLibraryW(dll.as_ptr());
+        if m.is_null() { return; }
+        if let Some(f) = GetProcAddress(m, 135usize as *const u8) {
+            let set: unsafe extern "system" fn(i32) -> i32 = std::mem::transmute(f);
+            set(if light_taskbar() { 3 } else { 2 });
+        }
+        if let Some(f) = GetProcAddress(m, 136usize as *const u8) {
+            let flush: unsafe extern "system" fn() = std::mem::transmute(f);
+            flush();
+        }
+    }
+}
+
 unsafe fn menu(h: HWND) {
+    theme_menus();
     unsafe {
         let m = CreatePopupMenu();
         for &(id, text, cmd) in MENU {

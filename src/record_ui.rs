@@ -11,7 +11,7 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 /// Размер панели в логических px — как в `record.slint`.
-const PANEL: (f32, f32) = (268.0, 48.0);
+const PANEL: (f32, f32) = (300.0, 48.0);
 /// Говорит в заглушённый микрофон дольше этого (тиков по 500 мс) — предупредить.
 const LOUD_TICKS: u32 = 2;
 
@@ -119,7 +119,7 @@ fn open_session(mon: MonitorInfo, area: (u32, u32, u32, u32)) {
     panel.global::<Theme>().set_dark(crate::settings_ui::system_dark());
     panel.set_has_mic(s.mic.is_some());
     panel.on_begin(start_recording);
-    panel.on_cancel(|| { S.with(|s| s.borrow_mut().take()); });
+    panel.on_cancel(cancel);
     panel.on_stop(stop);
     panel.on_toggle_pause(|| on_action(Action::Pause));
     panel.on_toggle_mute(toggle_mute);
@@ -209,20 +209,35 @@ fn tick() {
     if failed.is_some() { stop(); }
 }
 
-fn stop() {
+/// Закрыть сессию и отдать запись (если шла).
+fn end_session() -> Option<Recording> {
     crate::draw_layer::hide();
-    let Some(mut s) = S.with(|c| c.borrow_mut().take()) else { return };
+    let mut s = S.with(|c| c.borrow_mut().take())?;
     s.timer.stop();
     let _ = s.panel.hide();
-    let Some(rec) = s.rec.take() else { return };
+    s.rec.take()
+}
+
+fn stop() {
+    let Some(rec) = end_session() else { return };
     // дописывание файла занимает время — не в потоке интерфейса
     std::thread::spawn(move || {
         let r = rec.stop();
         let _ = slint::invoke_from_event_loop(move || match r {
-            Ok(p) => tray::toast_file("Видео сохранено", &p.file_name().unwrap_or_default().to_string_lossy().into_owned(), p.clone()),
+            Ok((p, warn)) => {
+                let name = p.file_name().unwrap_or_default().to_string_lossy().into_owned();
+                let text = match warn { Some(e) => format!("{name}
+Запись прервалась: {e}"), None => name };
+                tray::toast_file("Видео сохранено", &text, p.clone());
+            }
             Err(e) => tray::toast("RustShooter", &format!("Видео не сохранилось: {e}")),
         });
     });
+}
+
+/// Крестик: запись выбросить, файла не будет.
+fn cancel() {
+    if let Some(rec) = end_session() { std::thread::spawn(move || rec.cancel()); }
 }
 
 fn set_paused(on: bool) {

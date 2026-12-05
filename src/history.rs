@@ -28,7 +28,12 @@ pub fn add_to(dir: &Path, img: &RgbaImage) -> Result<PathBuf, String> {
 }
 
 /// В историю по умолчанию; ошибка не мешает основному сохранению.
-pub fn add(img: &RgbaImage) { let _ = add_to(&dir(), img); }
+/// Зовётся из фоновых потоков: два снимка подряд не должны делить имя и чистку старых.
+pub fn add(img: &RgbaImage) {
+    static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let _ = add_to(&dir(), img);
+}
 
 #[cfg(test)]
 mod tests {

@@ -74,7 +74,7 @@ thread_local! {
     static REGISTERED: RefCell<Vec<(i32, Action)>> = const { RefCell::new(Vec::new()) };
     static MOUSE: Cell<(bool, bool)> = const { Cell::new((false, false)) };
     static HOOK: Cell<HHOOK> = const { Cell::new(std::ptr::null_mut()) };
-    static DOWN: Cell<(Option<Instant>, Option<Instant>, bool)> = const { Cell::new((None, None, false)) };
+    static DOWN: Cell<Chord> = const { Cell::new(Chord { left: None, right: None, eat_left: false, eat_right: false }) };
 }
 
 /// Запустить поток (один раз за процесс). События уходят в `on_action` из этого потока:
@@ -173,33 +173,41 @@ fn held(vk: u16) -> bool {
     unsafe { GetAsyncKeyState(vk as i32) < 0 }
 }
 
-unsafe extern "system" fn mouse_proc(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
-    const CHORD_MS: u128 = 150;
-    if code >= 0 {
-        let (mut left, mut right, mut swallow) = DOWN.with(Cell::get);
-        let now = Instant::now();
-        let msg = w as u32;
-        let eat = match msg {
+/// Состояние сочетания ЛКМ+ПКМ: когда нажата каждая кнопка и чьё нажатие съели.
+#[derive(Clone, Copy, Default)]
+struct Chord { left: Option<Instant>, right: Option<Instant>, eat_left: bool, eat_right: bool }
+
+impl Chord {
+    /// Одно событие мыши → (съесть ли его, сработавшее действие). Съедаем только нажатие второй кнопки
+    /// и её же отпускание: первая кнопка программе уже досталась, её отпускание тоже должно дойти.
+    fn step(&mut self, msg: u32, now: Instant, shot: bool, video: bool, ctrl_shift: bool) -> (bool, Option<Action>) {
+        const CHORD_MS: u128 = 150;
+        let left = matches!(msg, WM_LBUTTONDOWN | WM_LBUTTONUP);
+        match msg {
             WM_LBUTTONDOWN | WM_RBUTTONDOWN => {
-                let other = if msg == WM_LBUTTONDOWN { right } else { left };
-                if msg == WM_LBUTTONDOWN { left = Some(now) } else { right = Some(now) }
-                if other.is_some_and(|t| now.duration_since(t).as_millis() <= CHORD_MS) {
-                    let (shot, video) = MOUSE.with(Cell::get);
-                    let ctrl_shift = held(VK_CONTROL) && held(VK_SHIFT);
-                    let action = if ctrl_shift && video { Some(Action::Record) } else if !ctrl_shift && shot { Some(Action::Region) } else { None };
-                    if let Some(a) = action { swallow = true; fire(a); }
-                }
-                swallow
+                let other = if left { self.right } else { self.left };
+                *(if left { &mut self.left } else { &mut self.right }) = Some(now);
+                if !other.is_some_and(|t| now.duration_since(t).as_millis() <= CHORD_MS) { return (false, None); }
+                let action = if ctrl_shift && video { Some(Action::Record) } else if !ctrl_shift && shot { Some(Action::Region) } else { None };
+                if action.is_some() { *(if left { &mut self.eat_left } else { &mut self.eat_right }) = true; }
+                (action.is_some(), action)
             }
             WM_LBUTTONUP | WM_RBUTTONUP => {
-                if msg == WM_LBUTTONUP { left = None } else { right = None }
-                let eat = swallow;
-                if left.is_none() && right.is_none() { swallow = false; }
-                eat
+                *(if left { &mut self.left } else { &mut self.right }) = None;
+                (std::mem::take(if left { &mut self.eat_left } else { &mut self.eat_right }), None)
             }
-            _ => false,
-        };
-        DOWN.with(|d| d.set((left, right, swallow)));
+            _ => (false, None),
+        }
+    }
+}
+
+unsafe extern "system" fn mouse_proc(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
+    if code >= 0 {
+        let (shot, video) = MOUSE.with(Cell::get);
+        let mut c = DOWN.with(Cell::get);
+        let (eat, action) = c.step(w as u32, Instant::now(), shot, video, held(VK_CONTROL) && held(VK_SHIFT));
+        DOWN.with(|d| d.set(c));
+        if let Some(a) = action { fire(a); }
         if eat { return 1; } // нажатие ушло на сочетание — программам под курсором его не отдаём
     }
     // SAFETY: передаём дальше по цепочке хуков
@@ -227,6 +235,24 @@ mod tests {
         assert!(parse("Ctrl+").is_none());
         assert!(parse("Ctrl+Банан").is_none());
         assert!(parse("Ctrl+Shift").is_none());
+    }
+
+    #[test]
+    fn chord_eats_only_second_button() {
+        let t0 = Instant::now();
+        let ms = |n| t0 + std::time::Duration::from_millis(n);
+        let mut c = Chord::default();
+        // левая нажата — уходит программе
+        assert_eq!(c.step(WM_LBUTTONDOWN, ms(0), true, false, false), (false, None));
+        // правая через 50 мс — сочетание, её нажатие съедаем
+        assert_eq!(c.step(WM_RBUTTONDOWN, ms(50), true, false, false), (true, Some(Action::Region)));
+        // отпускание левой программе нужно, иначе у неё «залипнет» кнопка
+        assert_eq!(c.step(WM_LBUTTONUP, ms(90), true, false, false).0, false);
+        // отпускание правой — съедаем, раз съели её нажатие
+        assert_eq!(c.step(WM_RBUTTONUP, ms(100), true, false, false).0, true);
+        // дальше обычный клик правой не трогаем
+        assert_eq!(c.step(WM_RBUTTONDOWN, ms(900), true, false, false), (false, None));
+        assert_eq!(c.step(WM_RBUTTONUP, ms(950), true, false, false).0, false);
     }
 
     #[test]

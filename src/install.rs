@@ -13,7 +13,7 @@ pub const UNINSTALL_ARG: &str = "--uninstall";
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 const UNINSTALL_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\RustShooter";
 
-fn wide(s: &str) -> Vec<u16> { s.encode_utf16().chain([0]).collect() }
+use rustshooter::winsys::wide;
 
 pub fn install_dir() -> PathBuf { winsys::known_folder_local_appdata().join("Programs").join("RustShooter") }
 pub fn installed_exe() -> PathBuf { install_dir().join("RustShooter.exe") }
@@ -111,6 +111,8 @@ pub fn uninstall() {
     // SAFETY: строка с NUL
     unsafe { RegDeleteTreeW(HKEY_CURRENT_USER, k.as_ptr()) };
     if let Some(d) = rustshooter::settings::Settings::path().parent() { let _ = std::fs::remove_dir_all(d); }
+    // история снимков — кэш программы, не папка пользователя
+    if let Some(d) = rustshooter::history::dir().parent() { let _ = std::fs::remove_dir_all(d); }
     let dir = install_dir();
     if std::env::current_exe().is_ok_and(|e| e.starts_with(&dir)) {
         // свой exe, пока он запущен, не удалить: cmd подождёт ~2 с, пока мы выйдем

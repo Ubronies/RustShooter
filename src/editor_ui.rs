@@ -177,30 +177,30 @@ pub fn start(shot: Shot, rect: (u32, u32, u32, u32), title: String, settings: &S
         let ed = e.borrow();
         let img = ed.doc.render();
         let fail = |e: String| tray::toast("RustShooter", &e);
-        // в историю — то, что ушло пользователю; закрытие без действия и распознавание — нет
-        if !matches!(what.as_str(), "close" | "ocr") { crate::history_ui::remember(&img); }
+        // в историю — только то, что действительно ушло пользователю
+        let done = |img: &RgbaImage| { crate::history_ui::remember(img); finish(&ui); };
         match what.as_str() {
             // ошибка сохранения — тост, редактор остаётся открытым, снимок не потерян
             "deliver" => match output::deliver(&img, &ed.settings, &ed.title) {
-                Ok(_) => finish(&ui),
+                Ok(_) => done(&img),
                 Err(e) => fail(format!("Не сохранилось: {e}")),
             },
             "copy" => match output::to_clipboard(&img) {
-                Ok(()) => finish(&ui),
+                Ok(()) => done(&img),
                 Err(e) => fail(e),
             },
             "save-as" => match crate::actions::save_as_dialog(overlay::hwnd_of(ui.window()), &img, &ed.settings, &ed.title) {
-                Ok(Some(_)) => finish(&ui),
+                Ok(Some(_)) => done(&img),
                 Ok(None) => {}
                 Err(e) => fail(format!("Не сохранилось: {e}")),
             },
             "print" => match crate::actions::print(&img) {
-                Ok(()) => finish(&ui),
+                Ok(()) => done(&img),
                 Err(e) => fail(format!("Печать: {e}")),
             },
             "pin" => {
                 let at = (ed.shot.origin.0 + ed.rect.x, ed.shot.origin.1 + ed.rect.y);
-                finish(&ui);
+                done(&img);
                 crate::actions::pin(img, at);
             }
             "ocr" => {

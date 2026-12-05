@@ -7,7 +7,8 @@ use windows_sys::Win32::System::Registry::*;
 use windows_sys::Win32::UI::Shell::{FOLDERID_LocalAppData, FOLDERID_Pictures, FOLDERID_RoamingAppData, FOLDERID_Videos, SHGetKnownFolderPath};
 use windows_sys::core::GUID;
 
-fn wide(s: &str) -> Vec<u16> { s.encode_utf16().chain([0]).collect() }
+/// Строка для WinAPI: UTF-16 с нулём на конце.
+pub fn wide(s: &str) -> Vec<u16> { s.encode_utf16().chain([0]).collect() }
 
 fn known_folder(id: &GUID) -> PathBuf {
     let mut p = null_mut();

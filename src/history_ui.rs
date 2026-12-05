@@ -17,18 +17,36 @@ fn to_slint(img: &RgbaImage) -> Image {
 }
 
 /// Снимок ушёл пользователю (буфер, файл, печать, закрепить) — положить в историю.
+/// PNG кадра 4K жмётся сотни миллисекунд — в фоне, интерфейс не замирает.
 pub fn remember(img: &RgbaImage) {
-    history::add(img);
-    if WIN.with(|w| w.borrow().as_ref().is_some_and(|w| w.window().is_visible())) { reload(); }
+    let img = img.clone();
+    std::thread::spawn(move || {
+        history::add(&img);
+        let _ = slint::invoke_from_event_loop(|| {
+            if WIN.with(|w| w.borrow().as_ref().is_some_and(|w| w.window().is_visible())) { reload(); }
+        });
+    });
 }
 
+thread_local! { static GEN: std::cell::Cell<u32> = const { std::cell::Cell::new(0) }; }
+
+/// Миниатюры читаются в фоне; ответ устаревшей загрузки (пришёл после более новой) отбрасывается.
 fn reload() {
-    let Some(w) = WIN.with(|w| w.borrow().as_ref().map(|w| w.clone_strong())) else { return };
-    let paths = history::list_in(&history::dir());
-    // миниатюры 2× от ячейки: чётко на экранах 150–200 %
-    let thumbs: Vec<Image> = paths.iter().map(|p| image::open(p).map(|i| to_slint(&i.thumbnail(340, 236).to_rgba8())).unwrap_or_default()).collect();
-    w.set_shots(ModelRc::new(VecModel::from(thumbs)));
-    PATHS.with(|p| *p.borrow_mut() = paths);
+    let ticket = GEN.with(|g| { g.set(g.get() + 1); g.get() });
+    if let Some(w) = WIN.with(|w| w.borrow().as_ref().map(|w| w.clone_strong())) { w.set_loading(true); }
+    std::thread::spawn(move || {
+        let paths = history::list_in(&history::dir());
+        // миниатюры 2× от ячейки: чётко на экранах 150–200 %
+        let thumbs: Vec<Option<RgbaImage>> = paths.iter().map(|p| image::open(p).ok().map(|i| i.thumbnail(340, 236).to_rgba8())).collect();
+        let _ = slint::invoke_from_event_loop(move || {
+            if GEN.with(|g| g.get()) != ticket { return; }
+            let Some(w) = WIN.with(|w| w.borrow().as_ref().map(|w| w.clone_strong())) else { return };
+            let thumbs: Vec<Image> = thumbs.iter().map(|t| t.as_ref().map(to_slint).unwrap_or_default()).collect();
+            w.set_shots(ModelRc::new(VecModel::from(thumbs)));
+            w.set_loading(false);
+            PATHS.with(|p| *p.borrow_mut() = paths);
+        });
+    });
 }
 
 fn load(i: i32) -> Option<RgbaImage> {

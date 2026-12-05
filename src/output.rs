@@ -48,9 +48,11 @@ pub fn save_auto(img: &RgbaImage, s: &Settings, title: &str) -> Result<PathBuf, 
 }
 
 /// Обычный итог снимка: всегда в буфер, в файл — если включено «Также сохранять на компьютер».
+/// Файл — первым: буфер обмена бывает занят чужой программой, и тогда снимок не должен пропасть.
 pub fn deliver(img: &RgbaImage, s: &Settings, title: &str) -> Result<Option<PathBuf>, String> {
-    to_clipboard(img)?;
-    if s.also_save_file { save_auto(img, s, title).map(Some) } else { Ok(None) }
+    let file = if s.also_save_file { Some(save_auto(img, s, title)?) } else { None };
+    to_clipboard(img).map_err(|e| match &file { Some(p) => format!("{e} (файл сохранён: {})", p.display()), None => e })?;
+    Ok(file)
 }
 
 #[cfg(test)]
@@ -89,6 +91,34 @@ mod tests {
         let img = sample();
         let b = encode(&img, ImageFormat::Webp, 90).unwrap();
         assert_eq!(image::load_from_memory(&b).unwrap().to_rgba8(), img);
+    }
+
+    #[test]
+    fn busy_clipboard_still_saves_file() {
+        use windows_sys::Win32::System::DataExchange::{CloseClipboard, OpenClipboard};
+        let d = tempfile::tempdir().unwrap();
+        let s = Settings { shots_dir: d.path().to_path_buf(), also_save_file: true, ..Default::default() };
+        // буфер держит «другая программа» — пока идёт deliver
+        let (tx, rx) = std::sync::mpsc::channel();
+        let (done_tx, done_rx) = std::sync::mpsc::channel::<()>();
+        let holder = std::thread::spawn(move || {
+            use windows_sys::Win32::UI::WindowsAndMessaging::{CreateWindowExW, HWND_MESSAGE};
+            let class: Vec<u16> = "STATIC\0".encode_utf16().collect();
+            // SAFETY: окно-невидимка этого потока; буфер открываем и закрываем в нём же
+            unsafe {
+                let h = CreateWindowExW(0, class.as_ptr(), std::ptr::null(), 0, 0, 0, 0, 0, HWND_MESSAGE, std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null());
+                assert_ne!(OpenClipboard(h), 0);
+            }
+            tx.send(()).unwrap();
+            let _ = done_rx.recv();
+            unsafe { CloseClipboard() };
+        });
+        rx.recv().unwrap();
+        let r = deliver(&sample(), &s, "t");
+        done_tx.send(()).unwrap();
+        holder.join().unwrap();
+        assert!(r.is_err(), "занятый буфер — ошибка");
+        assert_eq!(std::fs::read_dir(d.path()).unwrap().count(), 1, "но файл сохранён");
     }
 
     #[test]

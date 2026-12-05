@@ -94,43 +94,76 @@ fn frame_to_rgba(data: &[u8], w: u32, h: u32, pitch: usize, hdr: bool, device: &
     out
 }
 
-/// Устройство Direct3D создаётся ~200 мс — держим одно на всю программу. Сам захват экрана
+/// Устройство Direct3D создаётся ~200 мс — держим по одному на видеокарту. Сам захват экрана
 /// (DuplicateOutput1, ~1 мс) открываем только на время снимка: постоянно открытый мешал бы играм.
 use windows::Win32::Graphics::Direct3D11::{ID3D11Device, ID3D11DeviceContext};
-struct Gpu { dev: ID3D11Device, ctx: ID3D11DeviceContext }
+use windows::Win32::Graphics::Dxgi::{IDXGIAdapter1, IDXGIOutput6};
+struct Gpu { luid: i64, dev: ID3D11Device, ctx: ID3D11DeviceContext }
 
-thread_local! { static GPU: RefCell<Option<Gpu>> = const { RefCell::new(None) }; }
+thread_local! { static GPUS: RefCell<Vec<Gpu>> = const { RefCell::new(Vec::new()) }; }
+
+fn hmon_of(m: &MonitorInfo) -> HMONITOR {
+    let c = ((m.rect.left + m.rect.right) / 2, (m.rect.top + m.rect.bottom) / 2);
+    // SAFETY: точка внутри монитора
+    unsafe { MonitorFromPoint(POINT { x: c.0, y: c.1 }, MONITOR_DEFAULTTONEAREST) }
+}
 
 /// Создать устройство заранее (при старте), чтобы первый снимок не ждал.
-pub fn warm_up() { let _ = with_gpu(|_| Ok(())); }
+pub fn warm_up() { let _ = with_gpu(hmon_of(&monitor_under_cursor()), |_, _| Ok(())); }
 
-fn with_gpu<T>(f: impl FnOnce(&Gpu) -> windows::core::Result<T>) -> Result<T, String> {
-    GPU.with(|g| {
-        let mut g = g.borrow_mut();
-        if g.is_none() {
-            let (dev, ctx) = windows_capture::d3d11::create_d3d_device().map_err(|e| format!("Direct3D: {e}"))?;
-            *g = Some(Gpu { dev, ctx });
+/// Видеокарта, к которой подключён монитор (их может быть две: встроенная и дискретная), и её выход.
+fn adapter_of(hmon: HMONITOR) -> windows::core::Result<(IDXGIAdapter1, IDXGIOutput6, i64)> {
+    use windows::Win32::Graphics::Dxgi::*;
+    use windows::core::Interface;
+    // SAFETY: COM-вызовы над живыми объектами
+    unsafe {
+        let f: IDXGIFactory1 = CreateDXGIFactory1()?;
+        for a in (0..).map_while(|i| f.EnumAdapters1(i).ok()) {
+            for o in (0..).map_while(|i| a.EnumOutputs(i).ok()) {
+                if o.GetDesc().is_ok_and(|d| d.Monitor.0 == hmon) {
+                    let l = a.GetDesc1()?.AdapterLuid;
+                    return Ok((a.clone(), o.cast()?, (l.HighPart as i64) << 32 | l.LowPart as i64));
+                }
+            }
         }
-        let r = f(g.as_ref().expect("создано выше"));
-        // видеокарта сброшена (драйвер обновился, GPU сменился) — в следующий раз создадим заново
-        if r.is_err() { *g = None; }
+        Err(DXGI_ERROR_NOT_FOUND.into())
+    }
+}
+
+fn device_on(a: &IDXGIAdapter1, luid: i64) -> windows::core::Result<Gpu> {
+    use windows::Win32::Foundation::HMODULE;
+    use windows::Win32::Graphics::Direct3D::D3D_DRIVER_TYPE_UNKNOWN;
+    use windows::Win32::Graphics::Direct3D11::*;
+    let (mut dev, mut ctx) = (None, None);
+    // SAFETY: выходные параметры — локальные Option
+    unsafe {
+        D3D11CreateDevice(a, D3D_DRIVER_TYPE_UNKNOWN, HMODULE::default(), D3D11_CREATE_DEVICE_BGRA_SUPPORT, None,
+            D3D11_SDK_VERSION, Some(&mut dev), None, Some(&mut ctx))?;
+    }
+    let none = || windows::core::Error::from(windows::Win32::Graphics::Dxgi::DXGI_ERROR_NOT_FOUND);
+    Ok(Gpu { luid, dev: dev.ok_or_else(none)?, ctx: ctx.ok_or_else(none)? })
+}
+
+fn with_gpu<T>(hmon: HMONITOR, f: impl FnOnce(&Gpu, &IDXGIOutput6) -> windows::core::Result<T>) -> Result<T, String> {
+    let (a, out, luid) = adapter_of(hmon).map_err(|e| format!("DXGI: {e}"))?;
+    GPUS.with(|g| {
+        let mut g = g.borrow_mut();
+        if !g.iter().any(|x| x.luid == luid) { g.push(device_on(&a, luid).map_err(|e| format!("Direct3D: {e}"))?); }
+        let r = f(g.iter().find(|x| x.luid == luid).expect("добавлено выше"), &out);
+        // видеокарта сброшена (драйвер обновился) — в следующий раз создадим заново
+        if r.is_err() { g.retain(|x| x.luid != luid); }
         r.map_err(|e| format!("DXGI: {e}"))
     })
 }
 
 /// Сырой кадр монитора: (байты, ширина, высота, шаг строки, это FP16).
-fn duplicate(gpu: &Gpu, hmon: HMONITOR) -> windows::core::Result<(Vec<u8>, u32, u32, usize, bool)> {
+fn duplicate(gpu: &Gpu, output: &IDXGIOutput6) -> windows::core::Result<(Vec<u8>, u32, u32, usize, bool)> {
     use windows::Win32::Graphics::Direct3D11::*;
     use windows::Win32::Graphics::Dxgi::Common::*;
     use windows::Win32::Graphics::Dxgi::*;
     use windows::core::Interface;
     // SAFETY: COM-вызовы над живыми объектами; кадр отпускаем до Map, буфер Map читаем до Unmap
     unsafe {
-        let adapter = gpu.dev.cast::<IDXGIDevice>()?.GetAdapter()?;
-        let output = (0..).map_while(|i| adapter.EnumOutputs(i).ok())
-            .find(|o| o.GetDesc().is_ok_and(|d| d.Monitor.0 == hmon))
-            .ok_or_else(|| windows::core::Error::from(DXGI_ERROR_NOT_FOUND))?
-            .cast::<IDXGIOutput6>()?;
         // FP16 первым: на HDR-мониторе Windows отдаст его без своей (блёклой) конвертации
         let dup = output.DuplicateOutput1(&gpu.dev, 0, &[DXGI_FORMAT_R16G16B16A16_FLOAT, DXGI_FORMAT_B8G8R8A8_UNORM])?;
         let mut tex = None;
@@ -170,11 +203,9 @@ fn duplicate(gpu: &Gpu, hmon: HMONITOR) -> windows::core::Result<(Vec<u8>, u32, 
 }
 
 pub fn grab_monitor(m: &MonitorInfo, with_cursor: bool) -> Result<Shot, String> {
-    let c = ((m.rect.left + m.rect.right) / 2, (m.rect.top + m.rect.bottom) / 2);
-    // SAFETY: точка внутри монитора
-    let hmon = unsafe { MonitorFromPoint(POINT { x: c.0, y: c.1 }, MONITOR_DEFAULTTONEAREST) };
+    let hmon = hmon_of(m);
     // одна повторная попытка — на случай, если сохранённое устройство «протухло»
-    let (data, w, h, pitch, hdr) = with_gpu(|g| duplicate(g, hmon)).or_else(|_| with_gpu(|g| duplicate(g, hmon)))?;
+    let (data, w, h, pitch, hdr) = with_gpu(hmon, duplicate).or_else(|_| with_gpu(hmon, duplicate))?;
     let mut image = frame_to_rgba(&data, w, h, pitch, hdr, &m.device);
     if (image.width() as i32, image.height() as i32) != (m.rect.width(), m.rect.height()) {
         // shortcut: DXGI отдаёт повёрнутый монитор «лёжа»; поворот добавим, когда встретится портретный экран
