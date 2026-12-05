@@ -189,6 +189,7 @@ fn tick() {
 }
 
 fn stop() {
+    crate::draw_layer::hide();
     let Some(mut s) = S.with(|c| c.borrow_mut().take()) else { return };
     s.timer.stop();
     let _ = s.panel.hide();
@@ -224,12 +225,21 @@ fn toggle_mute() {
     });
 }
 
+/// Рисование поверх области: окно-слой попадает в запись; выключение стирает штрихи.
 fn toggle_draw() {
-    S.with(|c| {
-        let c = c.borrow();
-        let Some(s) = c.as_ref() else { return };
-        s.panel.set_drawing(!s.panel.get_drawing());
-    });
+    if crate::draw_layer::is_on() {
+        crate::draw_layer::hide();
+    } else {
+        let st = flow::settings();
+        S.with(|c| {
+            let c = c.borrow();
+            let Some(s) = c.as_ref() else { return };
+            let (x, y) = (s.mon.rect.left + s.area.0 as i32, s.mon.rect.top + s.area.1 as i32);
+            crate::draw_layer::show(x, y, s.area.2, s.area.3, st.color, st.thickness);
+        });
+    }
+    let on = crate::draw_layer::is_on();
+    S.with(|c| if let Some(s) = c.borrow().as_ref() { s.panel.set_drawing(on) });
 }
 
 #[cfg(test)]

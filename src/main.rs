@@ -11,6 +11,7 @@ mod flow;
 mod settings_ui;
 mod record_ui;
 mod layered;
+mod draw_layer;
 use tray::TrayCmd;
 use rustshooter::hotkeys::Action;
 use rustshooter::settings::TrayClick;

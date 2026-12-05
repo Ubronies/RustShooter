@@ -1,23 +1,29 @@
 //! Прозрачные окна поверх всего, сквозные для мыши: рамка записи, подсветка курсора. Картинка — tiny-skia.
 use std::ptr::{null, null_mut};
 use tiny_skia::Pixmap;
-use windows_sys::Win32::Foundation::{HWND, POINT, SIZE};
+use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, SIZE, WPARAM};
 use windows_sys::Win32::Graphics::Gdi::*;
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
 pub struct Layered(HWND);
 
+type WndProcFn = unsafe extern "system" fn(HWND, u32, WPARAM, LPARAM) -> LRESULT;
+
 impl Layered {
-    pub fn new() -> Option<Layered> {
-        let class: Vec<u16> = "RustShooter.layer".encode_utf16().chain([0]).collect();
+    /// Сквозное для мыши окно (рамка, подсветка).
+    pub fn new() -> Option<Layered> { Self::with("RustShooter.layer", WS_EX_TRANSPARENT, DefWindowProcW) }
+
+    /// `extra` — добавочные стили; без WS_EX_TRANSPARENT окно ловит мышь там, где альфа не ноль.
+    pub fn with(class: &str, extra: u32, proc_: WndProcFn) -> Option<Layered> {
+        let class: Vec<u16> = class.encode_utf16().chain([0]).collect();
         // SAFETY: класс регистрируется повторно без вреда (ошибка «уже есть» игнорируется), строки живут до конца
         let h = unsafe {
             let inst = GetModuleHandleW(null());
-            let wc = WNDCLASSW { lpfnWndProc: Some(DefWindowProcW), hInstance: inst, lpszClassName: class.as_ptr(), ..std::mem::zeroed() };
+            let wc = WNDCLASSW { lpfnWndProc: Some(proc_), hInstance: inst, lpszClassName: class.as_ptr(), ..std::mem::zeroed() };
             RegisterClassW(&wc);
             CreateWindowExW(
-                WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOPMOST | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW,
+                WS_EX_LAYERED | WS_EX_TOPMOST | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW | extra,
                 class.as_ptr(), null(), WS_POPUP, 0, 0, 1, 1, null_mut(), null_mut(), inst, null(),
             )
         };
