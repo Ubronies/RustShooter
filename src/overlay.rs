@@ -36,21 +36,26 @@ pub fn window_attributes(a: slint::winit_030::winit::window::WindowAttributes) -
     }
 }
 
-/// Выключить окну анимацию появления/скрытия (DWM).
-fn no_transitions(ui: &Overlay) {
+/// HWND окна Slint (0, пока winit-окно не создано).
+pub fn hwnd_of(w: &slint::Window) -> isize {
     use slint::winit_030::WinitWindowAccessor;
     use slint::winit_030::winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
-    ui.window().with_winit_window(|w| {
-        if let Ok(RawWindowHandle::Win32(h)) = w.window_handle().map(|h| h.as_raw()) {
-            let on: i32 = 1;
-            // SAFETY: hwnd живой (окно winit), атрибут — BOOL, 4 байта
-            unsafe {
-                windows_sys::Win32::Graphics::Dwm::DwmSetWindowAttribute(
-                    h.hwnd.get() as _, windows_sys::Win32::Graphics::Dwm::DWMWA_TRANSITIONS_FORCEDISABLED as u32,
-                    (&on as *const i32).cast(), 4)
-            };
-        }
-    });
+    w.with_winit_window(|w| match w.window_handle().map(|h| h.as_raw()) {
+        Ok(RawWindowHandle::Win32(h)) => h.hwnd.get(),
+        _ => 0,
+    }).unwrap_or(0)
+}
+
+/// Выключить окну анимацию появления/скрытия (DWM).
+fn no_transitions(ui: &Overlay) {
+    let h = hwnd_of(ui.window());
+    if h == 0 { return; }
+    let on: i32 = 1;
+    // SAFETY: hwnd живой (окно winit), атрибут — BOOL, 4 байта
+    unsafe {
+        windows_sys::Win32::Graphics::Dwm::DwmSetWindowAttribute(
+            h as _, windows_sys::Win32::Graphics::Dwm::DWMWA_TRANSITIONS_FORCEDISABLED as u32, (&on as *const i32).cast(), 4)
+    };
 }
 
 fn window() -> Overlay {
@@ -175,6 +180,7 @@ fn open_with(mode: Mode, settings: &Settings, done: Done) {
 pub fn prepare(shot: &Shot) -> Overlay {
     let (w, h) = (shot.image.width(), shot.image.height());
     let ui = window();
+    ui.global::<crate::Theme>().set_dark(crate::settings_ui::system_dark());
     ui.set_done(false);
     ui.set_has_sel(false);
     ui.set_editing(false);

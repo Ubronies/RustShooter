@@ -81,15 +81,6 @@ fn set_preview(ui: &Overlay, img: &RgbaImage) {
     ui.set_preview(Image::from_rgba8(SharedPixelBuffer::<Rgba8Pixel>::clone_from_slice(img.as_raw(), img.width(), img.height())));
 }
 
-fn hwnd(ui: &Overlay) -> isize {
-    use slint::winit_030::WinitWindowAccessor;
-    use slint::winit_030::winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
-    ui.window().with_winit_window(|w| match w.window_handle().map(|h| h.as_raw()) {
-        Ok(RawWindowHandle::Win32(h)) => h.hwnd.get(),
-        _ => 0,
-    }).unwrap_or(0)
-}
-
 /// Запомнить инструмент, толщину и цвет и закрыть оверлей.
 fn finish(ui: &Overlay) {
     let (tool, thickness, color) = (TOOLS[ui.get_tool().clamp(0, 8) as usize], ui.get_thickness().clamp(1, 20) as u8, rgb(ui.get_ink()));
@@ -185,7 +176,7 @@ pub fn start(shot: Shot, rect: (u32, u32, u32, u32), title: String, settings: &S
                 Ok(()) => finish(&ui),
                 Err(e) => fail(e),
             },
-            "save-as" => match crate::actions::save_as_dialog(hwnd(&ui), &img, &ed.settings, &ed.title) {
+            "save-as" => match crate::actions::save_as_dialog(overlay::hwnd_of(ui.window()), &img, &ed.settings, &ed.title) {
                 Ok(Some(_)) => finish(&ui),
                 Ok(None) => {}
                 Err(e) => fail(format!("Не сохранилось: {e}")),
