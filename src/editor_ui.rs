@@ -21,6 +21,8 @@ struct Ed {
     live: Option<Shape>,
     settings: Settings,
     title: String,
+    /// перерисовка уже запланирована: движения мыши между кадрами сливаются в одну
+    pending: bool,
 }
 
 fn crop(shot: &Shot, r: &PxRect) -> RgbaImage {
@@ -108,7 +110,7 @@ pub fn start(shot: Shot, rect: (u32, u32, u32, u32), title: String, settings: &S
     ui.set_tool(TOOLS.iter().position(|t| *t == settings.last_tool).unwrap_or(0) as i32);
     ui.set_thickness(settings.thickness as i32);
     ui.set_ink(slint::Color::from_rgb_u8((settings.color >> 16) as u8, (settings.color >> 8) as u8, settings.color as u8));
-    let ed = Rc::new(RefCell::new(Ed { shot, rect: r, doc: Doc::new(base), live: None, settings: settings.clone(), title }));
+    let ed = Rc::new(RefCell::new(Ed { shot, rect: r, doc: Doc::new(base), live: None, settings: settings.clone(), title, pending: false }));
 
     let w = ui.as_weak();
     let e = ed.clone();
@@ -125,7 +127,14 @@ pub fn start(shot: Shot, rect: (u32, u32, u32, u32), title: String, settings: &S
         let p = Pt { x: (x - ed.rect.x) as f32 + 0.5, y: (y - ed.rect.y) as f32 + 0.5 };
         let Some(s) = ed.live.as_mut() else { return };
         extend(s, p);
-        show(&ui, &mut ed);
+        // кадр 4K рисуется ~15 мс, а игровая мышь шлёт до 1000 движений в секунду — рисуем раз за проход цикла
+        if std::mem::replace(&mut ed.pending, true) { return; }
+        let (w, e) = (ui.as_weak(), e.clone());
+        slint::Timer::single_shot(std::time::Duration::ZERO, move || {
+            let (Some(ui), mut ed) = (w.upgrade(), e.borrow_mut()) else { return };
+            ed.pending = false;
+            show(&ui, &mut ed);
+        });
     });
     let (w, e) = (ui.as_weak(), ed.clone());
     ui.on_draw_end(move || {
@@ -192,16 +201,30 @@ pub fn start(shot: Shot, rect: (u32, u32, u32, u32), title: String, settings: &S
                 crate::actions::pin(img, at);
             }
             "ocr" => {
+                ui.set_status("Распознаю текст…".into());
+                let w = ui.as_weak();
                 // распознавание идёт ~секунду — в фоне, редактор не замирает
                 std::thread::spawn(move || {
                     let r = crate::actions::ocr(&img);
-                    let _ = slint::invoke_from_event_loop(move || match r {
-                        Ok(t) if !t.trim().is_empty() => match arboard::Clipboard::new().and_then(|mut c| c.set_text(t)) {
-                            Ok(()) => tray::toast("RustShooter", "Текст скопирован"),
-                            Err(e) => tray::toast("RustShooter", &format!("буфер обмена: {e}")),
-                        },
-                        Ok(_) => tray::toast("RustShooter", "Текст не найден"),
-                        Err(e) => tray::toast("RustShooter", &format!("Распознавание: {e}")),
+                    let _ = slint::invoke_from_event_loop(move || {
+                        let msg = match r {
+                            Ok(t) if !t.trim().is_empty() => match arboard::Clipboard::new().and_then(|mut c| c.set_text(t)) {
+                                Ok(()) => "Текст скопирован в буфер обмена".to_string(),
+                                Err(e) => format!("Буфер обмена: {e}"),
+                            },
+                            Ok(_) => "Текст не найден".to_string(),
+                            Err(e) => format!("Распознавание: {e}"),
+                        };
+                        // редактор уже закрыли — тогда обычным уведомлением
+                        match w.upgrade().filter(|ui| overlay::is_open() && ui.get_editing()) {
+                            Some(ui) => {
+                                ui.set_status(msg.as_str().into());
+                                slint::Timer::single_shot(std::time::Duration::from_secs(3), move || {
+                                    if let Some(ui) = w.upgrade() { if ui.get_status() == msg.as_str() { ui.set_status("".into()); } }
+                                });
+                            }
+                            None => tray::toast("RustShooter", &msg),
+                        }
                     });
                 });
             }

@@ -230,16 +230,22 @@ thread_local! {
 }
 
 /// Панель «Скриншот / Видео / Все экраны» у курсора (клик по трею). Закрывается, когда теряет фокус.
+/// Над курсором (трей обычно внизу), правым краем к курсору, целиком на мониторе.
+fn panel_pos(cur: (i32, i32), size: (i32, i32), mon: rustshooter::capture::Rect) -> (i32, i32) {
+    let x = (cur.0 - size.0).clamp(mon.left, mon.right - size.0);
+    let y = (cur.1 - size.1 - 12).clamp(mon.top, mon.bottom - size.1);
+    (x, y)
+}
+
 pub fn show_pick_panel() {
+    let mut pt = windows_sys::Win32::Foundation::POINT { x: 0, y: 0 };
+    // SAFETY: выходная структура
+    unsafe { windows_sys::Win32::UI::WindowsAndMessaging::GetCursorPos(&mut pt) };
+    let m = rustshooter::capture::monitor_under_cursor();
+    let (w, h) = (((3.0 * 96.0 + 2.0 * 6.0 + 16.0) * m.scale) as i32, ((72.0 + 16.0) * m.scale) as i32);
+    let (x, y) = panel_pos((pt.x, pt.y), (w, h), m.rect);
     let p = PICK.with(|p| p.borrow().as_ref().map(|p| p.clone_strong())).or_else(|| {
-        let mut pt = windows_sys::Win32::Foundation::POINT { x: 0, y: 0 };
-        // SAFETY: выходная структура
-        unsafe { windows_sys::Win32::UI::WindowsAndMessaging::GetCursorPos(&mut pt) };
-        let (x, y) = (pt.x, pt.y);
-        let k = rustshooter::capture::monitor_under_cursor().scale;
-        let (w, h) = ((3.0 * 96.0 + 2.0 * 6.0 + 16.0) * k, (72.0 + 16.0) * k);
-        // над курсором (трей внизу), не вылезая за экран
-        overlay::place_next(x - w as i32, y - h as i32 - (12.0 * k) as i32, w as u32, h as u32);
+        overlay::place_next(x, y, w as u32, h as u32);
         let p = PickPanel::new().ok()?;
         p.on_pick(|i| {
             hide_pick_panel();
@@ -254,6 +260,8 @@ pub fn show_pick_panel() {
     });
     let Some(p) = p else { return };
     p.global::<Theme>().set_dark(system_dark());
+    // окно создаётся один раз — каждый показ у текущего курсора
+    p.window().set_position(slint::PhysicalPosition::new(x, y));
     let _ = p.show();
     let h = overlay::hwnd_of(p.window());
     // SAFETY: своё окно — на передний план, чтобы клик мимо снимал с него фокус
@@ -274,6 +282,17 @@ fn hide_pick_panel() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pick_panel_stays_on_monitor() {
+        let mon = rustshooter::capture::Rect { left: 0, top: 0, right: 1920, bottom: 1080 };
+        // обычный трей справа внизу — над курсором, правым краем к курсору
+        assert_eq!(panel_pos((1800, 1060), (300, 80), mon), (1500, 968));
+        // панель задач слева — не вылезает влево
+        assert_eq!(panel_pos((20, 1060), (300, 80), mon), (0, 968));
+        // панель задач сверху — под экраном не уходит вверх
+        assert_eq!(panel_pos((1800, 10), (300, 80), mon), (1500, 0));
+    }
 
     #[test]
     fn keys_to_vk() {

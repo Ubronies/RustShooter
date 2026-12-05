@@ -57,6 +57,7 @@ component IconButton inherits Rectangle {
     in property <bool> checked;
     // подсказка снизу (верхняя панель) или слева (боковая)
     in property <bool> tip-left;
+    in property <bool> tip-right;
     callback clicked();
     width: 32px;
     height: 32px;
@@ -65,8 +66,8 @@ component IconButton inherits Rectangle {
     Image { width: 20px; height: 20px; source: icon; colorize: checked ? Theme.accent : Theme.text; }
     t := TouchArea { clicked => { root.clicked(); } }
     if t.has-hover && tip != "": Rectangle {
-        x: tip-left ? -self.width - 6px : (parent.width - self.width) / 2;
-        y: tip-left ? (parent.height - self.height) / 2 : parent.height + 6px;
+        x: tip-left ? -self.width - 6px : tip-right ? parent.width + 6px : (parent.width - self.width) / 2;
+        y: tip-left || tip-right ? (parent.height - self.height) / 2 : parent.height + 6px;
         width: tl.preferred-width + 12px;
         height: 24px;
         border-radius: Theme.radius-control;
@@ -113,6 +114,8 @@ export component Overlay inherits Window {
     in-out property <color> ink: #e5483b;
     // какой номер поставит следующий клик инструментом «Номер»
     in property <int> next-number: 1;
+    // короткое сообщение под инструментами («Текст скопирован»): уведомления Windows поверх полного экрана не видны
+    in property <string> status;
 
     callback finished(PxRect);
     // 0 — весь этот экран, 1 — все экраны, 2 — активное окно
@@ -155,6 +158,13 @@ export component Overlay inherits Window {
     private property <length> st: sel.y * 1phx;
     private property <length> sr: (sel.x + sel.w) * 1phx;
     private property <length> sb: (sel.y + sel.h) * 1phx;
+
+    // обе панели жмутся к углу рамки, ближайшему к центру экрана: не разъезжаются и не уходят за край
+    private property <bool> to-right: sl + sr <= root.width;
+    private property <bool> to-bottom: st + sb <= root.height;
+    // не влезли снаружи — встают внутрь рамки
+    private property <bool> side-in: to-right ? sr + 8px + sp.width > root.width : sl - 8px - sp.width < 0;
+    private property <bool> bar-in: to-bottom ? sb + 8px + tb.height > root.height : st - 8px - tb.height < 0;
 
     pure function inside(x: int, y: int) -> bool { x >= sel.x && x < sel.x + sel.w && y >= sel.y && y < sel.y + sel.h }
 
@@ -336,13 +346,14 @@ export component Overlay inherits Window {
         border-width: 1px; border-color: white;
     }
 
-    // верхняя панель: над рамкой, если не влезает — под ней, иначе внутри
+    // инструменты: вдоль горизонтального края рамки; обе панели внутри — отодвигаемся от боковой
     tb := Panel {
         visible: editing;
         width: tbl.preferred-width;
         height: tbl.preferred-height;
-        x: max(4px, min(sl, root.width - self.width - 4px));
-        y: st - self.height - 8px >= 0 ? st - self.height - 8px : sb + 8px + self.height <= root.height - 1px ? sb + 8px : st + 8px;
+        private property <length> shift: side-in && bar-in ? sp.width + 12px : 0;
+        x: max(4px, min(to-right ? sr - shift - self.width : sl + shift, root.width - self.width - 4px));
+        y: to-bottom ? (bar-in ? sb - 8px - self.height : sb + 8px) : (bar-in ? st + 8px : st - 8px - self.height);
         tbl := HorizontalLayout {
             padding: 4px;
             spacing: 2px;
@@ -383,6 +394,14 @@ export component Overlay inherits Window {
         }
     }
 
+    if editing && status != "": Panel {
+        x: tb.x;
+        y: tb.y + tb.height + 4px + self.height <= root.height ? tb.y + tb.height + 4px : tb.y - self.height - 4px;
+        width: stt.preferred-width + 24px;
+        height: 32px;
+        stt := Text { text: root.status; color: Theme.text; font-family: Theme.font; font-size: Theme.body; }
+    }
+
     // готовые цвета и пипетка
     if editing && colors-open: Panel {
         x: min(tb.x + tb.width - self.width, root.width - self.width - 4px);
@@ -411,12 +430,13 @@ export component Overlay inherits Window {
         }
     }
 
-    // боковая панель: справа от рамки, если не влезает — слева, иначе внутри
-    if editing: Panel {
+    // действия: вдоль вертикального края рамки, у того же угла
+    sp := Panel {
+        visible: editing;
         width: sbl.preferred-width;
         height: sbl.preferred-height;
-        x: sr + 8px + self.width <= root.width ? sr + 8px : sl - 8px - self.width >= 0 ? sl - 8px - self.width : sr - 8px - self.width;
-        y: max(4px, min(st, root.height - self.height - 4px));
+        x: to-right ? (side-in ? sr - 8px - self.width : sr + 8px) : (side-in ? sl + 8px : sl - 8px - self.width);
+        y: max(4px, min(to-bottom ? sb - self.height : st, root.height - self.height - 4px));
         sbl := VerticalLayout {
             padding: 4px;
             spacing: 2px;
@@ -429,7 +449,7 @@ export component Overlay inherits Window {
                 { id: "print", icon: @image-url("icons/print.svg"), tip: "Печать" },
                 { id: "close", icon: @image-url("icons/close.svg"), tip: "Закрыть (Esc)" },
             ]: IconButton {
-                icon: a.icon; tip: a.tip; tip-left: true;
+                icon: a.icon; tip: a.tip; tip-left: root.to-right; tip-right: !root.to-right;
                 clicked => { root.commit-text(); root.act(a.id); }
             }
         }

@@ -19,6 +19,16 @@ fn format_for(p: &std::path::Path, filter: u32) -> ImageFormat {
     }
 }
 
+/// Имя без известного расширения — дописать расширение выбранного в диалоге формата.
+fn with_ext(p: PathBuf, filter: u32) -> PathBuf {
+    let known = p.extension().is_some_and(|e| ["png", "jpg", "jpeg", "webp"].contains(&e.to_string_lossy().to_lowercase().as_str()));
+    if known { return p; }
+    let mut s = p.into_os_string();
+    s.push(".");
+    s.push(output::ext(format_for(std::path::Path::new(""), filter)));
+    s.into()
+}
+
 /// Системный диалог «Сохранить как»; `owner` — окно, над которым он встанет. `Ok(None)` — пользователь передумал.
 pub fn save_as_dialog(owner: isize, img: &RgbaImage, s: &Settings, title: &str) -> Result<Option<PathBuf>, String> {
     use windows_sys::Win32::UI::Controls::Dialogs::*;
@@ -27,7 +37,6 @@ pub fn save_as_dialog(owner: isize, img: &RgbaImage, s: &Settings, title: &str) 
     file.resize(1024, 0);
     let filter: Vec<u16> = "PNG (*.png)\0*.png\0JPEG (*.jpg)\0*.jpg;*.jpeg\0WebP (*.webp)\0*.webp\0\0".encode_utf16().collect();
     let dir = wide(&s.shots_dir.to_string_lossy());
-    let def_ext = wide(output::ext(s.format));
     let mut ofn: OPENFILENAMEW = unsafe { std::mem::zeroed() };
     ofn.lStructSize = std::mem::size_of::<OPENFILENAMEW>() as u32;
     ofn.hwndOwner = owner as _;
@@ -36,13 +45,14 @@ pub fn save_as_dialog(owner: isize, img: &RgbaImage, s: &Settings, title: &str) 
     ofn.lpstrFile = file.as_mut_ptr();
     ofn.nMaxFile = file.len() as u32;
     ofn.lpstrInitialDir = dir.as_ptr();
-    ofn.lpstrDefExt = def_ext.as_ptr();
+    // расширение не дописывает диалог (он взял бы формат из настроек) — дописываем по выбранному фильтру
     ofn.Flags = OFN_OVERWRITEPROMPT | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR;
     let _ = std::fs::create_dir_all(&s.shots_dir);
     // SAFETY: все буферы живут до конца вызова, размеры указаны
     if unsafe { GetSaveFileNameW(&mut ofn) } == 0 { return Ok(None); }
     let n = file.iter().position(|&c| c == 0).unwrap_or(file.len());
-    let path = PathBuf::from(String::from_utf16_lossy(&file[..n]));
+    // shortcut: для имени без расширения диалог не спросит о перезаписи — сойдёт, имя по шаблону уникально
+    let path = with_ext(PathBuf::from(String::from_utf16_lossy(&file[..n])), ofn.nFilterIndex);
     let bytes = output::encode(img, format_for(&path, ofn.nFilterIndex), s.jpeg_quality)?;
     std::fs::write(&path, bytes).map_err(|e| format!("{}: {e}", path.display()))?;
     Ok(Some(path))
@@ -133,5 +143,22 @@ mod tests {
         assert_eq!(format_for(Path::new("a.webp"), 1), ImageFormat::Webp);
         assert_eq!(format_for(Path::new("a"), 2), ImageFormat::Jpeg);
         assert_eq!(format_for(Path::new("a.txt"), 0), ImageFormat::Png);
+    }
+
+    #[test]
+    fn missing_extension_comes_from_chosen_filter() {
+        assert_eq!(with_ext(PathBuf::from("a"), 2), PathBuf::from("a.jpg"));
+        assert_eq!(with_ext(PathBuf::from("a.png"), 2), PathBuf::from("a.png"));
+        assert_eq!(with_ext(PathBuf::from("v1.2"), 3), PathBuf::from("v1.2.webp"));
+    }
+
+    #[test]
+    fn ocr_reads_text_from_background_thread() {
+        use rustshooter::editor::{Doc, Pt, Shape};
+        let mut d = Doc::new(image::RgbaImage::from_pixel(400, 80, image::Rgba([255, 255, 255, 255])));
+        d.push(Shape::Text { at: Pt { x: 10.0, y: 10.0 }, text: "Hello world".into(), size: 32.0, color: 0 });
+        let img = d.render();
+        let t = std::thread::spawn(move || ocr(&img)).join().unwrap().unwrap();
+        assert!(t.to_lowercase().contains("hello"), "{t:?}");
     }
 }

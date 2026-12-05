@@ -186,6 +186,7 @@ pub fn prepare(shot: &Shot) -> Overlay {
     ui.set_done(false);
     ui.set_has_sel(false);
     ui.set_editing(false);
+    ui.set_status("".into());
     ui.set_locked(false);
     ui.set_sel(PxRect { x: 0, y: 0, w: 0, h: 0 });
     let buf = SharedPixelBuffer::<Rgba8Pixel>::clone_from_slice(shot.image.as_raw(), w, h);

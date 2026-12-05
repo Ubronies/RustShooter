@@ -27,10 +27,16 @@ fn covers(win: Rect, mon: Rect) -> bool {
     win.left <= mon.left && win.top <= mon.top && win.right >= mon.right && win.bottom >= mon.bottom
 }
 
+/// Полный экран: окно закрывает монитор и без заголовка (развёрнутое окно с заголовком при автоскрытии панели задач — не в счёт).
+fn fullscreen(win: Rect, mon: Rect, style: u32) -> bool {
+    use windows_sys::Win32::UI::WindowsAndMessaging::WS_CAPTION;
+    covers(win, mon) && style & WS_CAPTION != WS_CAPTION
+}
+
 /// На мониторе — полноэкранное приложение (игра, видео), а не рабочий стол или панель задач.
 pub fn foreground_is_fullscreen(m: &MonitorInfo) -> bool {
     use windows_sys::Win32::Foundation::RECT;
-    use windows_sys::Win32::UI::WindowsAndMessaging::{GetClassNameW, GetForegroundWindow, GetWindowRect};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{GWL_STYLE, GetClassNameW, GetForegroundWindow, GetWindowLongW, GetWindowRect};
     // SAFETY: без аргументов
     let h = unsafe { GetForegroundWindow() };
     if h.is_null() { return false; }
@@ -41,7 +47,10 @@ pub fn foreground_is_fullscreen(m: &MonitorInfo) -> bool {
     if ["Progman", "WorkerW", "Shell_TrayWnd", "Shell_SecondaryTrayWnd"].contains(&cls.as_str()) { return false; }
     let mut r: RECT = unsafe { std::mem::zeroed() };
     // SAFETY: h — окно переднего плана, r — выходной RECT
-    (unsafe { GetWindowRect(h, &mut r) }) != 0 && covers(r.into(), m.rect)
+    if (unsafe { GetWindowRect(h, &mut r) }) == 0 { return false; }
+    // SAFETY: h — живое окно
+    let style = unsafe { GetWindowLongW(h, GWL_STYLE) } as u32;
+    fullscreen(r.into(), m.rect, style)
 }
 
 /// Горячая клавиша (или пункт трея) сработала.
@@ -90,5 +99,15 @@ mod tests {
         // развёрнутое окно над панелью задач — не полный экран
         assert!(!covers(Rect { left: 0, top: 0, right: 2560, bottom: 1392 }, mon));
         assert!(covers(Rect { left: -8, top: -8, right: 2568, bottom: 1448 }, mon));
+    }
+
+    #[test]
+    fn maximized_window_with_title_bar_is_not_fullscreen() {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{WS_CAPTION, WS_POPUP};
+        let mon = Rect { left: 0, top: 0, right: 2560, bottom: 1440 };
+        // панель задач скрывается сама — развёрнутое окно закрывает весь монитор
+        let big = Rect { left: -8, top: -8, right: 2568, bottom: 1448 };
+        assert!(!fullscreen(big, mon, WS_CAPTION));
+        assert!(fullscreen(mon, mon, WS_POPUP));
     }
 }
