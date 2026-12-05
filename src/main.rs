@@ -29,9 +29,8 @@ fn main() {
         TrayCmd::Settings | TrayCmd::About => { if let Some(w) = weak.upgrade() { let _ = w.show(); } }
         // временно до Task 9: выделение сохраняется в rs-overlay.png во временной папке
         TrayCmd::Screenshot | TrayCmd::Click => overlay::open(overlay::Mode::Region, &rustshooter::settings::Settings::load(), |o| {
-            if let overlay::Outcome::Selected { shot, rect: (x, y, w, h), title } = o {
+            if let overlay::Outcome::Selected { shot, rect: (x, y, w, h), .. } = o {
                 let _ = image::imageops::crop_imm(&shot.image, x, y, w, h).to_image().save(std::env::temp_dir().join("rs-overlay.png"));
-                tray::toast("RustShooter", &format!("{w}×{h} {title}"));
             }
             overlay::close();
         }),

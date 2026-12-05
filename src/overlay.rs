@@ -60,8 +60,11 @@ fn window() -> Overlay {
     let ui = Overlay::new().expect("окно оверлея");
     let _ = ui.show();
     PLACE.with(|p| p.set(None));
-    no_transitions(&ui);
-    let _ = ui.hide();
+    // окно winit появляется только после запуска цикла событий — анимацию выключаем чуть позже
+    let weak = ui.as_weak();
+    slint::Timer::single_shot(std::time::Duration::from_millis(100), move || {
+        if let Some(ui) = weak.upgrade() { no_transitions(&ui); let _ = ui.hide(); }
+    });
     WIN.with(|w| *w.borrow_mut() = Some(ui.clone_strong()));
     ui
 }
@@ -175,6 +178,7 @@ fn open_with(mode: Mode, settings: &Settings, done: Done) {
     ui.window().set_position(PhysicalPosition::new(ox, oy));
     ui.window().set_size(PhysicalSize::new(w, wh));
     if let Err(e) = ui.show() { crate::tray::toast("RustShooter", &format!("Оверлей не открылся: {e}")); }
+    no_transitions(&ui); // на случай, если оверлей открыли раньше, чем сработал таймер из window()
 }
 
 #[cfg(test)]
