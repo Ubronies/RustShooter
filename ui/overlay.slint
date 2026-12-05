@@ -283,22 +283,20 @@ export component Overlay inherits Window {
         }
     }
 
-    // маркеры рамки и полосы для перетаскивания — пока нет пометок
+    // маркеры рамки и полосы для перетаскивания — пока нет пометок.
+    // Список постоянный, место считается внутри: список из координат пересоздавался бы
+    // на каждом сдвиге рамки, и маркер под мышью пропадал вместе с захватом.
+    // Полосы (hx 3): hy 0 — верх, 1 — низ, 2 — лево, 3 — право.
     for h in (handles ? [
-        { hx: 3, hy: 0, x: sl, y: st - 4px, w: sel.w * 1phx, h: 8px },
-        { hx: 3, hy: 0, x: sl, y: sb - 4px, w: sel.w * 1phx, h: 8px },
-        { hx: 3, hy: 0, x: sl - 4px, y: st, w: 8px, h: sel.h * 1phx },
-        { hx: 3, hy: 0, x: sr - 4px, y: st, w: 8px, h: sel.h * 1phx },
-        { hx: 0, hy: 0, x: sl - 4px, y: st - 4px, w: 8px, h: 8px },
-        { hx: 1, hy: 0, x: (sl + sr) / 2 - 4px, y: st - 4px, w: 8px, h: 8px },
-        { hx: 2, hy: 0, x: sr - 4px, y: st - 4px, w: 8px, h: 8px },
-        { hx: 0, hy: 1, x: sl - 4px, y: (st + sb) / 2 - 4px, w: 8px, h: 8px },
-        { hx: 2, hy: 1, x: sr - 4px, y: (st + sb) / 2 - 4px, w: 8px, h: 8px },
-        { hx: 0, hy: 2, x: sl - 4px, y: sb - 4px, w: 8px, h: 8px },
-        { hx: 1, hy: 2, x: (sl + sr) / 2 - 4px, y: sb - 4px, w: 8px, h: 8px },
-        { hx: 2, hy: 2, x: sr - 4px, y: sb - 4px, w: 8px, h: 8px },
+        { hx: 3, hy: 0 }, { hx: 3, hy: 1 }, { hx: 3, hy: 2 }, { hx: 3, hy: 3 },
+        { hx: 0, hy: 0 }, { hx: 1, hy: 0 }, { hx: 2, hy: 0 },
+        { hx: 0, hy: 1 }, { hx: 2, hy: 1 },
+        { hx: 0, hy: 2 }, { hx: 1, hy: 2 }, { hx: 2, hy: 2 },
     ] : []): Handle {
-        x: h.x; y: h.y; width: h.w; height: h.h;
+        x: h.hx == 3 ? (h.hy == 2 ? sl - 4px : h.hy == 3 ? sr - 4px : sl) : (h.hx == 0 ? sl : h.hx == 1 ? (sl + sr) / 2 : sr) - 4px;
+        y: h.hx == 3 ? (h.hy == 0 ? st - 4px : h.hy == 1 ? sb - 4px : st) : (h.hy == 0 ? st : h.hy == 1 ? (st + sb) / 2 : sb) - 4px;
+        width: h.hx == 3 && h.hy < 2 ? sel.w * 1phx : 8px;
+        height: h.hx == 3 && h.hy >= 2 ? sel.h * 1phx : 8px;
         hx: h.hx; hy: h.hy;
         grab(px, py) => { root.g-sel = root.sel; root.gx = px; root.gy = py; }
         drag(px, py) => { root.sel = root.resized(root.g-sel, self.hx, self.hy, px - root.gx, py - root.gy); }
@@ -332,6 +330,9 @@ export component Overlay inherits Window {
         ti := TextInput {
             x: root.text-x * 1phx;
             y: root.text-y * 1phx;
+            // родитель — FocusScope 0×0: без своего размера поле наследует нулевую ширину и обрезает текст
+            width: root.width - self.x;
+            height: self.preferred-height;
             visible: root.texting;
             enabled: root.texting;
             single-line: true;

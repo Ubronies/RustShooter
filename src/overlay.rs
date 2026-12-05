@@ -221,4 +221,34 @@ mod tests {
         assert_eq!(to_local(r, &s), Some((2460, 100, 100, 100)));
         assert_eq!(to_local(Rect { left: 10, top: 0, right: 20, bottom: 10 }, &s), None);
     }
+
+    /// Без окна Windows: софтверное окно Slint, события мыши шлём сами.
+    struct TestPlatform;
+    impl slint::platform::Platform for TestPlatform {
+        fn create_window_adapter(&self) -> Result<std::rc::Rc<dyn slint::platform::WindowAdapter>, slint::PlatformError> {
+            Ok(slint::platform::software_renderer::MinimalSoftwareWindow::new(Default::default()))
+        }
+    }
+
+    #[test]
+    fn handle_drag_follows_every_move() {
+        use slint::platform::{PointerEventButton, WindowEvent};
+        use slint::LogicalPosition;
+        let _ = slint::platform::set_platform(Box::new(TestPlatform));
+        let ui = Overlay::new().unwrap();
+        ui.window().set_size(slint::PhysicalSize::new(400, 300));
+        ui.set_shot(slint::Image::from_rgba8(slint::SharedPixelBuffer::new(400, 300)));
+        ui.set_sel(PxRect { x: 100, y: 100, w: 100, h: 100 });
+        ui.set_has_sel(true);
+        ui.set_done(true);
+        ui.set_editing(true);
+        ui.show().unwrap();
+        let w = ui.window();
+        let at = |x: f32, y: f32| LogicalPosition::new(x, y);
+        // правый нижний маркер — в (200, 200)
+        w.dispatch_event(WindowEvent::PointerPressed { position: at(200.0, 200.0), button: PointerEventButton::Left });
+        for p in [210.0, 220.0, 230.0] { w.dispatch_event(WindowEvent::PointerMoved { position: at(p, p) }); }
+        w.dispatch_event(WindowEvent::PointerReleased { position: at(230.0, 230.0), button: PointerEventButton::Left });
+        assert_eq!(ui.get_sel(), PxRect { x: 100, y: 100, w: 130, h: 130 });
+    }
 }
