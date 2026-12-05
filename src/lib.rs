@@ -6,3 +6,4 @@ pub mod filename;
 pub mod hotkeys;
 pub mod hdr;
 pub mod capture;
+pub mod output;
