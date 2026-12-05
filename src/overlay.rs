@@ -162,8 +162,10 @@ fn open_with(mode: Mode, settings: &Settings, done: Done) {
             match i {
                 0 => finish(&done, Outcome::Selected { shot: s, rect: full, title: String::new() }),
                 1 => {
-                    // done ещё не вызван — передаём его новому оверлею на все экраны
-                    open_with(Mode::Desktop, &settings, done.clone());
+                    // done ещё не вызван — передаём его новому оверлею на все экраны. Не отсюда же:
+                    // open_with переназначает on_menu, а Slint падает, если обработчик меняют, пока он работает
+                    let (settings, done) = (settings.clone(), done.clone());
+                    slint::Timer::single_shot(std::time::Duration::ZERO, move || open_with(Mode::Desktop, &settings, done));
                 }
                 _ => match fg.as_ref().and_then(|(r, t)| to_local(*r, &s).map(|rc| (rc, t.clone()))) {
                     Some((rect, title)) => finish(&done, Outcome::Selected { shot: s, rect, title }),

@@ -117,6 +117,8 @@ pub fn pin(img: RgbaImage, at: (i32, i32)) {
         slint::Timer::single_shot(std::time::Duration::ZERO, move || PINS.with(|v| v.borrow_mut().retain(|x| x.window().is_visible())));
     });
     let _ = p.show();
+    // Slint мог подогнать окно под свой логический размер — ставим ровно пиксели снимка
+    p.window().set_size(PhysicalSize::new(w, h));
     PINS.with(|v| v.borrow_mut().push(p));
 }
 

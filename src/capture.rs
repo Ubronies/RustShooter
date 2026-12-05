@@ -4,7 +4,7 @@ use image::RgbaImage;
 use std::ptr::{null, null_mut};
 use std::cell::RefCell;
 use windows_sys::Win32::Foundation::{BOOL, HWND, LPARAM, POINT, RECT};
-use windows_sys::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_CLOAKED, DWMWA_EXTENDED_FRAME_BOUNDS};
+use windows_sys::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_EXTENDED_FRAME_BOUNDS};
 use windows_sys::Win32::Graphics::Gdi::*;
 use windows_sys::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
@@ -288,29 +288,6 @@ pub fn foreground_window_rect() -> Option<(Rect, String)> {
     let h = unsafe { GetForegroundWindow() };
     if h.is_null() { return None; }
     frame_bounds(h).map(|r| (r, title(h)))
-}
-
-/// Видимые окна сверху вниз (без свёрнутых, спрятанных DWM и своих) — для подсветки окна под курсором.
-pub fn window_rects_at_z() -> Vec<(Rect, String)> {
-    unsafe extern "system" fn cb(h: HWND, out: LPARAM) -> BOOL {
-        // SAFETY: out — &mut Vec из вызывающей функции; h — живое окно из EnumWindows
-        unsafe {
-            let v = &mut *(out as *mut Vec<(Rect, String)>);
-            if IsWindowVisible(h) == 0 || IsIconic(h) != 0 { return 1; }
-            let mut pid = 0u32;
-            GetWindowThreadProcessId(h, &mut pid);
-            if pid == std::process::id() { return 1; }
-            let mut cloaked = 0u32;
-            DwmGetWindowAttribute(h, DWMWA_CLOAKED as u32, (&mut cloaked as *mut u32).cast(), 4);
-            if cloaked != 0 { return 1; }
-            if let Some(r) = frame_bounds(h) { v.push((r, title(h))); }
-            1
-        }
-    }
-    let mut v = Vec::new();
-    // SAFETY: колбэк синхронный, EnumWindows идёт в порядке Z сверху вниз
-    unsafe { EnumWindows(Some(cb), &mut v as *mut _ as LPARAM) };
-    v
 }
 
 #[cfg(test)]
