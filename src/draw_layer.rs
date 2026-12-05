@@ -68,7 +68,8 @@ impl Layer {
 unsafe extern "system" fn proc_(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT {
     let pt = ((l & 0xffff) as i16 as f32, ((l >> 16) & 0xffff) as i16 as f32);
     let handled = L.with(|c| {
-        let mut c = c.borrow_mut();
+        // занято — сообщение пришло синхронно изнутри нашей же обработки (ReleaseCapture шлёт WM_CAPTURECHANGED)
+        let Ok(mut c) = c.try_borrow_mut() else { return false };
         let Some(ly) = c.as_mut() else { return false };
         match msg {
             WM_LBUTTONDOWN => {
@@ -122,3 +123,22 @@ pub fn show(x: i32, y: i32, w: u32, h: u32, color: u32, thickness: u8) {
 pub fn hide() { L.with(|c| c.borrow_mut().take()); }
 
 pub fn is_on() -> bool { L.with(|c| c.borrow().is_some()) }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// ReleaseCapture/DestroyWindow шлют сообщения в процедуру синхронно, пока состояние занято.
+    #[test]
+    fn reentrant_message_does_not_panic() {
+        show(0, 0, 8, 8, 0xff0000, 3);
+        assert!(is_on());
+        L.with(|c| {
+            let _busy = c.borrow_mut();
+            // SAFETY: процедура вызывается напрямую; окно не нужно — уйдёт в DefWindowProc
+            unsafe { proc_(std::ptr::null_mut(), WM_LBUTTONUP, 0, 0) };
+        });
+        hide();
+        assert!(!is_on());
+    }
+}
