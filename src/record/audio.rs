@@ -16,7 +16,7 @@ fn enumerator() -> windows::core::Result<IMMDeviceEnumerator> {
 
 /// Активные устройства: (id, имя). `capture` — микрофоны, иначе устройства вывода (для системного звука).
 pub fn devices(capture: bool) -> Vec<(String, String)> {
-    let list = || -> windows::core::Result<Vec<(String, String)>> {
+    let list = move || -> windows::core::Result<Vec<(String, String)>> {
         let e = enumerator()?;
         // SAFETY: COM-вызовы над живыми объектами; строку id освобождаем сами
         unsafe {
@@ -33,7 +33,8 @@ pub fn devices(capture: bool) -> Vec<(String, String)> {
             Ok(out)
         }
     };
-    list().unwrap_or_default()
+    // в своём потоке: COM здесь MTA, а вызывающий — поток интерфейса, которому нужен STA
+    std::thread::spawn(move || list().unwrap_or_default()).join().unwrap_or_default()
 }
 
 pub struct Source {
@@ -102,5 +103,20 @@ impl Drop for Source {
     fn drop(&mut self) {
         // SAFETY: свой клиент
         if let Some((c, _)) = &self.client { unsafe { let _ = c.Stop(); } }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    /// Список устройств зовут из потока интерфейса: он не должен становиться MTA, иначе winit не создаст окно.
+    #[test]
+    fn devices_leave_caller_apartment_alone() {
+        std::thread::spawn(|| {
+            let _ = super::devices(true);
+            let _ = crate::record::camera::devices();
+            // SAFETY: проверка режима COM этого потока
+            let hr = unsafe { windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_APARTMENTTHREADED) };
+            assert!(hr.is_ok(), "поток уже MTA: {hr:?}");
+        }).join().unwrap();
     }
 }

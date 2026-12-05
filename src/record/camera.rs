@@ -64,10 +64,11 @@ fn string(a: &IMFActivate, key: &windows::core::GUID) -> String {
 
 /// Камеры: (символическая ссылка — id для настроек, имя).
 pub fn devices() -> Vec<(String, String)> {
-    sources().unwrap_or_default().iter().map(|a| (
+    // в своём потоке: COM здесь MTA, а вызывающий — поток интерфейса, которому нужен STA
+    std::thread::spawn(|| sources().unwrap_or_default().iter().map(|a| (
         string(a, &MF_DEVSOURCE_ATTRIBUTE_SOURCE_TYPE_VIDCAP_SYMBOLIC_LINK),
         string(a, &MF_DEVSOURCE_ATTRIBUTE_FRIENDLY_NAME),
-    )).collect()
+    )).collect()).join().unwrap_or_default()
 }
 
 /// Читает кадры, пока жив; `Drop` останавливает поток.
