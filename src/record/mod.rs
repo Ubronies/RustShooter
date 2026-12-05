@@ -4,3 +4,4 @@ pub mod clock;
 pub mod sync;
 pub mod mix;
 pub mod audio;
+pub mod engine;
