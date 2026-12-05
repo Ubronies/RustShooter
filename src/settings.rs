@@ -10,6 +10,14 @@ pub enum TrayClick { #[default] ShowPanel, Region, Video }
 #[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub enum ImageFormat { #[default] Png, Jpeg, Webp }
 
+/// Пресет качества видео: максимум размера, fps и битрейт — в `record::preset`.
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum VideoQuality { Hd720, #[default] FullHd30, FullHd60, Qhd60, Uhd60 }
+
+/// Размер круглого окна камеры.
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum CamSize { S, #[default] M, L }
+
 #[derive(Serialize, Deserialize, Clone, PartialEq, Eq, Debug)]
 #[serde(default)]
 pub struct Hotkeys {
@@ -75,6 +83,21 @@ pub struct Settings {
     pub thickness: u8,
     pub color: u32,
     pub show_cursor: bool,
+    pub video_dir: PathBuf,
+    pub video_name: String,
+    pub video_quality: VideoQuality,
+    /// false — после выделения показывается кнопка «Старт»
+    pub record_immediately: bool,
+    /// id устройства; Some("") — по умолчанию, None — выключено
+    pub mic: Option<String>,
+    /// устройство вывода для loopback; та же схема, что у `mic`
+    pub system_audio: Option<String>,
+    /// symbolic link камеры; None — не подключена
+    pub camera: Option<String>,
+    pub cam_size: CamSize,
+    pub highlight_cursor: bool,
+    pub highlight_clicks: bool,
+    pub mute_warning: bool,
 }
 
 impl Default for Settings {
@@ -100,6 +123,17 @@ impl Default for Settings {
             thickness: 4,
             color: 0xE5483B,
             show_cursor: true,
+            video_dir: crate::winsys::known_folder_videos().join("RustShooter"),
+            video_name: "Видео {YYYY}-{MM}-{DD} {hh}-{mm}-{ss}".into(),
+            video_quality: VideoQuality::FullHd30,
+            record_immediately: true,
+            mic: Some(String::new()),
+            system_audio: None,
+            camera: None,
+            cam_size: CamSize::M,
+            highlight_cursor: false,
+            highlight_clicks: false,
+            mute_warning: true,
         }
     }
 }
@@ -148,6 +182,29 @@ mod tests {
         let d = tempfile::tempdir().unwrap();
         let p = d.path().join("settings.json");
         (d, p)
+    }
+
+    #[test]
+    fn video_defaults() {
+        let s = Settings::default();
+        assert_eq!(s.video_quality, VideoQuality::FullHd30);
+        assert_eq!(s.mic, Some(String::new()));
+        assert_eq!(s.system_audio, None);
+        assert_eq!(s.camera, None);
+        assert_eq!(s.cam_size, CamSize::M);
+        assert!(s.record_immediately && s.mute_warning && !s.highlight_cursor && !s.highlight_clicks);
+        assert!(s.video_dir.ends_with("RustShooter"));
+        assert!(s.video_name.starts_with("Видео "));
+    }
+
+    #[test]
+    fn old_json_gets_video_defaults() {
+        let (_d, p) = tmp();
+        write(&p, r#"{"silent": true, "format": "Jpeg"}"#).unwrap();
+        let s = Settings::load_from(&p);
+        assert!(s.silent);
+        assert_eq!(s.video_quality, VideoQuality::FullHd30);
+        assert_eq!(s.mic, Some(String::new()));
     }
 
     #[test]
