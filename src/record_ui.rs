@@ -27,6 +27,7 @@ struct Session {
     /// предупреждения запуска (звук не открылся) — показываются, пока нет более важного
     note: String,
     loud: u32,
+    _highlight: Option<crate::highlight_ui::Highlight>,
 }
 
 thread_local! {
@@ -122,7 +123,7 @@ fn open_session(mon: MonitorInfo, area: (u32, u32, u32, u32)) {
     let frame = frame(&mon, area);
     S.with(|c| *c.borrow_mut() = Some(Session {
         state: RecState::Ready, mon, area, rec: None, panel, _frame: frame,
-        timer: slint::Timer::default(), note: String::new(), loud: 0,
+        timer: slint::Timer::default(), note: String::new(), loud: 0, _highlight: None,
     }));
     // окно winit появляется на следующем проходе цикла: тогда прячем его от захвата и только потом пишем
     slint::Timer::single_shot(Duration::from_millis(60), move || {
@@ -160,6 +161,7 @@ fn start_recording() {
             ses.panel.set_message(ses.note.as_str().into());
             ses.rec = Some(r);
             ses.state = RecState::Recording;
+            ses._highlight = crate::highlight_ui::start(s.highlight_cursor, s.highlight_clicks);
             ses.panel.set_started(true);
             ses.timer.start(slint::TimerMode::Repeated, Duration::from_millis(500), tick);
         }))

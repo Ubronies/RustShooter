@@ -5,4 +5,5 @@ pub mod sync;
 pub mod mix;
 pub mod audio;
 pub mod engine;
+pub mod highlight;
 pub mod state;

@@ -64,11 +64,6 @@ impl Layered {
         }
     }
 
-    pub fn move_to(&self, x: i32, y: i32) {
-        // SAFETY: своё окно
-        unsafe { SetWindowPos(self.0, HWND_TOPMOST, x, y, 0, 0, SWP_NOSIZE | SWP_NOACTIVATE) };
-    }
-
     pub fn hide(&self) {
         // SAFETY: своё окно
         unsafe { ShowWindow(self.0, SW_HIDE) };
