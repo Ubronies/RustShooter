@@ -117,6 +117,7 @@ fn open_session(mon: MonitorInfo, area: (u32, u32, u32, u32)) {
     overlay::place_next(x, y, size.0 as u32, size.1 as u32);
     let Ok(panel) = RecordPanel::new() else { return tray::toast("RustShoter", "Панель записи не открылась") };
     panel.global::<Theme>().set_dark(crate::settings_ui::system_dark());
+    panel.global::<Theme>().set_win10(rustshoter::winsys::is_win10());
     panel.set_has_mic(s.mic.is_some());
     panel.on_begin(start_recording);
     panel.on_cancel(cancel);

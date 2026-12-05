@@ -298,6 +298,7 @@ pub fn setup(w: &SettingsWindow) -> impl Fn() + 'static {
         let Some(w) = ww.upgrade() else { return };
         let dark = system_dark();
         w.global::<Theme>().set_dark(dark);
+        w.global::<Theme>().set_win10(winsys::is_win10());
         let cfg = w.global::<Cfg>();
         fill(&cfg, &flow::settings());
         if w.get_page() == 3 { refresh_devices(&cfg, &flow::settings()); }
@@ -376,6 +377,7 @@ pub fn show_pick_panel() {
     });
     let Some(p) = p else { return };
     p.global::<Theme>().set_dark(system_dark());
+    p.global::<Theme>().set_win10(winsys::is_win10());
     // окно создаётся один раз — каждый показ у текущего курсора
     p.window().set_position(slint::PhysicalPosition::new(x, y));
     let _ = p.show();

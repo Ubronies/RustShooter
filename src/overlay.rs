@@ -64,6 +64,7 @@ fn window() -> Overlay {
     // создаём за экраном и сразу прячем: окно появилось, анимацию ему выключили, дальше показываем без неё
     PLACE.with(|p| p.set(Some((-32000, -32000, 1, 1))));
     let ui = Overlay::new().expect("окно оверлея");
+    ui.global::<crate::Theme>().set_win10(rustshoter::winsys::is_win10());
     let _ = ui.show();
     PLACE.with(|p| p.set(None));
     // окно winit появляется только после запуска цикла событий — анимацию выключаем чуть позже

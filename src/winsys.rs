@@ -56,6 +56,17 @@ pub fn set_autostart(on: bool) -> io::Result<()> {
     }
 }
 
+/// Windows 10: сборка ниже 22000 (11-я так и осталась «10.0» в номере версии).
+pub fn is_win10() -> bool {
+    let (key, val) = (wide(r"SOFTWARE\Microsoft\Windows NT\CurrentVersion"), wide("CurrentBuildNumber"));
+    let mut buf = [0u16; 16];
+    let mut n = (buf.len() * 2) as u32;
+    // SAFETY: буфер на 16 UTF-16 символов, размер в байтах передан
+    let r = unsafe { RegGetValueW(HKEY_LOCAL_MACHINE, key.as_ptr(), val.as_ptr(), RRF_RT_REG_SZ, null_mut(), buf.as_mut_ptr().cast(), &mut n) };
+    let build: u32 = String::from_utf16_lossy(&buf[..(n as usize / 2).saturating_sub(1)]).parse().unwrap_or(22000);
+    r == 0 && build < 22000
+}
+
 /// Windows отдаёт PrtScr Ножницам («Использовать клавишу PRINT SCREEN для открытия захвата экрана»).
 pub fn snipping_prtscr_enabled() -> bool {
     let (key, val) = (wide(KEYBOARD), wide(SNIP));

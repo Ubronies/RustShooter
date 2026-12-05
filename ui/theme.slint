@@ -44,10 +44,12 @@ export global Theme {
     out property <color> cool: dark ? #7dd3fc : #0284c7;
     out property <color> warm: dark ? #fb7185 : #dc2626;
 
-    // type (Segoe UI Variable, the Windows 11 font) and icons (Segoe Fluent Icons)
-    out property <string> font: "Segoe UI Variable Text";
-    out property <string> display-font: "Segoe UI Variable Display";
-    out property <string> icons: "Segoe Fluent Icons";
+    // type (Segoe UI Variable, the Windows 11 font) and icons (Segoe Fluent Icons);
+    // Windows 10 has neither: Segoe UI and Segoe MDL2 Assets (same codepoints for every glyph we use)
+    in property <bool> win10;
+    out property <string> font: win10 ? "Segoe UI" : "Segoe UI Variable Text";
+    out property <string> display-font: win10 ? "Segoe UI" : "Segoe UI Variable Display";
+    out property <string> icons: win10 ? "Segoe MDL2 Assets" : "Segoe Fluent Icons";
     out property <length> title: 28px;
     out property <length> display: 20px; // app name, dialog titles
     out property <length> body-strong: 14px;
