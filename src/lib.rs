@@ -7,3 +7,4 @@ pub mod hotkeys;
 pub mod hdr;
 pub mod capture;
 pub mod output;
+pub mod record;
