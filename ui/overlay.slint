@@ -106,8 +106,10 @@ export component Overlay inherits Window {
     in property <bool> editing;
     // кроп с пометками (рисует Rust)
     in property <image> preview;
-    // есть пометки: рамку больше не двигаем
+    // есть пометки: клик мимо рамки не начинает новое выделение (маркеры рамки работают всегда)
     in property <bool> locked;
+    // где на кадре лежит `preview` — пока рамку тянут, картинка с пометками стоит на месте
+    in property <PxRect> preview-at;
     // порядок как у editor::Tool
     in-out property <int> tool;
     in-out property <int> thickness: 4;
@@ -129,7 +131,7 @@ export component Overlay inherits Window {
     callback draw-end();
     callback put-text(int, int, string);
     callback undo();
-    // рамку передвинули или растянули (пока нет пометок)
+    // рамку передвинули или растянули
     callback sel-changed(PxRect);
     // "deliver", "copy", "save-as", "print", "ocr", "pin", "close"
     callback act(string);
@@ -145,7 +147,7 @@ export component Overlay inherits Window {
     // рамка до нового выделения поверх редактора: случайный клик мимо её не теряет
     private property <PxRect> prev;
     private property <bool> cut: (has-sel || dragging) && sel.w > 0 && sel.h > 0;
-    private property <bool> handles: editing && !locked && !dragging;
+    private property <bool> handles: editing && !dragging && !drawing;
     // хватание маркера: рамка и мышь на момент нажатия
     private property <PxRect> g-sel;
     private property <int> gx;
@@ -164,12 +166,18 @@ export component Overlay inherits Window {
     private property <length> sr: (sel.x + sel.w) * 1phx;
     private property <length> sb: (sel.y + sel.h) * 1phx;
 
-    // обе панели жмутся к углу рамки, ближайшему к центру экрана: не разъезжаются и не уходят за край
-    private property <bool> to-right: sl + sr <= root.width;
-    private property <bool> to-bottom: st + sb <= root.height;
+    // угол, где отпустили мышь: панели встают к нему; не влезают снаружи — на противоположную сторону
+    private property <bool> end-right: true;
+    private property <bool> end-bottom: true;
+    private property <bool> fits-right: sr + 8px + sp.width <= root.width;
+    private property <bool> fits-left: sl - 8px - sp.width >= 0;
+    private property <bool> fits-below: sb + 8px + tb.height <= root.height;
+    private property <bool> fits-above: st - 8px - tb.height >= 0;
+    private property <bool> to-right: end-right ? fits-right || !fits-left : fits-right && !fits-left;
+    private property <bool> to-bottom: end-bottom ? fits-below || !fits-above : fits-below && !fits-above;
     // не влезли снаружи — встают внутрь рамки
-    private property <bool> side-in: to-right ? sr + 8px + sp.width > root.width : sl - 8px - sp.width < 0;
-    private property <bool> bar-in: to-bottom ? sb + 8px + tb.height > root.height : st - 8px - tb.height < 0;
+    private property <bool> side-in: to-right ? !fits-right : !fits-left;
+    private property <bool> bar-in: to-bottom ? !fits-below : !fits-above;
 
     pure function inside(x: int, y: int) -> bool { x >= sel.x && x < sel.x + sel.w && y >= sel.y && y < sel.y + sel.h }
 
@@ -196,7 +204,15 @@ export component Overlay inherits Window {
     // ровно по кадру: окно на 1 px выше монитора (см. overlay.rs)
     Image { x: 0; y: 0; width: shot.width * 1phx; height: shot.height * 1phx; source: shot; image-fit: fill; }
     // пометки рисует Rust поверх кропа; без пометок кроп совпадает с кадром
-    if editing && (locked || drawing): Image { x: sl; y: st; width: sel.w * 1phx; height: sel.h * 1phx; source: preview; image-fit: fill; }
+    if editing && (locked || drawing): Rectangle {
+        x: sl; y: st; width: sel.w * 1phx; height: sel.h * 1phx;
+        clip: true;
+        Image {
+            x: (preview-at.x - sel.x) * 1phx; y: (preview-at.y - sel.y) * 1phx;
+            width: preview-at.w * 1phx; height: preview-at.h * 1phx;
+            source: preview; image-fit: fill;
+        }
+    }
 
     // затемнение 50% сразу на весь экран, кроме выделения
     Rectangle { x: 0; y: 0; width: 100%; height: cut ? st : root.height; background: #00000080; }
@@ -248,6 +264,7 @@ export component Overlay inherits Window {
                     if root.drawing { root.drawing = false; root.draw-end(); return; }
                     if !root.dragging { return; }
                     root.dragging = false;
+                    root.end-right = mx >= sx; root.end-bottom = my >= sy;
                     // случайный клик без протягивания — не выделение
                     root.has-sel = root.sel.w >= 4 && root.sel.h >= 4;
                     if root.editing {
@@ -287,7 +304,7 @@ export component Overlay inherits Window {
         }
     }
 
-    // маркеры рамки и полосы для перетаскивания — пока нет пометок.
+    // маркеры рамки (растянуть) и полосы вдоль краёв (передвинуть) — и до пометок, и после.
     // Список постоянный, место считается внутри: список из координат пересоздавался бы
     // на каждом сдвиге рамки, и маркер под мышью пропадал вместе с захватом.
     // Полосы (hx 3): hy 0 — верх, 1 — низ, 2 — лево, 3 — право.
@@ -306,6 +323,8 @@ export component Overlay inherits Window {
         drag(px, py) => { root.sel = root.resized(root.g-sel, self.hx, self.hy, px - root.gx, py - root.gy); }
         release => {
             if root.sel.w < 4 || root.sel.h < 4 { root.sel = root.g-sel; }
+            if self.hx != 3 && self.hx != 1 { root.end-right = self.hx == 2; }
+            if self.hx != 3 && self.hy != 1 { root.end-bottom = self.hy == 2; }
             root.sel-changed(root.sel);
         }
     }

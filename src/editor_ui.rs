@@ -77,6 +77,7 @@ fn show(ui: &Overlay, ed: &mut Ed) {
         set_preview(ui, &ed.doc.render());
     }
     ui.set_locked(!ed.doc.shapes.is_empty());
+    ui.set_preview_at(ed.rect.clone());
     ui.set_next_number(ed.doc.next_number() as i32);
 }
 
@@ -155,13 +156,15 @@ pub fn start(shot: Shot, rect: (u32, u32, u32, u32), title: String, settings: &S
         let (Some(ui), mut ed) = (w.upgrade(), e.borrow_mut()) else { return };
         if ed.doc.undo() { show(&ui, &mut ed); }
     });
-    let e = ed.clone();
+    let (w, e) = (ui.as_weak(), ed.clone());
     ui.on_sel_changed(move |r| {
-        let mut ed = e.borrow_mut();
-        // пометок нет (иначе рамка не двигается) — просто новый кроп
-        if !ed.doc.shapes.is_empty() { return; }
-        ed.doc = Doc::new(crop(&ed.shot, &r));
+        let (Some(ui), mut ed) = (w.upgrade(), e.borrow_mut()) else { return };
+        // пометки привязаны к экрану: рамка сдвинулась влево — в новом кропе они правее
+        let (dx, dy) = ((ed.rect.x - r.x) as f32, (ed.rect.y - r.y) as f32);
+        let base = crop(&ed.shot, &r);
+        ed.doc.recrop(base, dx, dy);
         ed.rect = r;
+        show(&ui, &mut ed);
     });
     let e = ed.clone();
     ui.on_pick(move |x, y| {

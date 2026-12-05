@@ -87,6 +87,7 @@ pub fn close() {
     let Some(ui) = WIN.with(|w| w.borrow().as_ref().map(|w| w.clone_strong())) else { return };
     let _ = ui.hide();
     ui.set_shot(Image::default());
+    ui.set_preview(Image::default());
 }
 
 fn finish(done: &Done, o: Outcome) {
