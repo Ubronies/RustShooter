@@ -485,7 +485,8 @@ export component Overlay inherits Window {
     if picking: Panel {
         x: ta.mouse-x + 24px + self.width <= root.width ? ta.mouse-x + 24px : ta.mouse-x - 24px - self.width;
         y: ta.mouse-y + 24px + self.height <= root.height ? ta.mouse-y + 24px : ta.mouse-y - 24px - self.height;
-        width: 128px;
+        // подпись длиннее лупы — панель по подписи
+        width: max(128px, 36px + lbl.preferred-width);
         height: 152px;
         clip: true;
         Image {
@@ -506,7 +507,7 @@ export component Overlay inherits Window {
             x: 8px; y: 130px; width: 16px; height: 16px; border-radius: 3px;
             background: root.pick(mx, my); border-width: 1px; border-color: Theme.control-stroke;
         }
-        Text {
+        lbl := Text {
             x: 30px; y: 128px; height: 20px; vertical-alignment: center;
             text: "Клик — взять цвет"; color: Theme.secondary; font-family: Theme.font; font-size: Theme.caption;
         }

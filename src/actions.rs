@@ -29,6 +29,41 @@ fn with_ext(p: PathBuf, filter: u32) -> PathBuf {
     s.into()
 }
 
+/// Левый верхний угол окна w×h по центру области (left, top, right, bottom); большое окно — в угол области.
+fn centered(a: (i32, i32, i32, i32), w: i32, h: i32) -> (i32, i32) {
+    (a.0 + ((a.2 - a.0 - w) / 2).max(0), a.1 + ((a.3 - a.1 - h) / 2).max(0))
+}
+
+thread_local! {
+    // окно-владелец диалога и хук, который ставит диалог на его монитор
+    static CENTER: std::cell::Cell<(isize, isize)> = const { std::cell::Cell::new((0, 0)) };
+}
+
+/// Диалог Windows встаёт на основной монитор, даже если владелец на другом:
+/// при первой активации переносим его в центр монитора владельца. Хук диалога не годится — он включает старый вид.
+unsafe extern "system" fn center_dialog(code: i32, w: usize, l: isize) -> isize {
+    use windows_sys::Win32::Graphics::Gdi::{GetMonitorInfoW, MonitorFromWindow, MONITORINFO, MONITOR_DEFAULTTONEAREST};
+    use windows_sys::Win32::UI::WindowsAndMessaging::*;
+    let (owner, hook) = CENTER.get();
+    // SAFETY: окна этого потока; хук снимается один раз
+    unsafe {
+        if code == HCBT_ACTIVATE as i32 && hook != 0 {
+            let dlg = w as windows_sys::Win32::Foundation::HWND;
+            let mut mi: MONITORINFO = std::mem::zeroed();
+            mi.cbSize = size_of::<MONITORINFO>() as u32;
+            let mut r = std::mem::zeroed();
+            if GetMonitorInfoW(MonitorFromWindow(owner as _, MONITOR_DEFAULTTONEAREST), &mut mi) != 0 && GetWindowRect(dlg, &mut r) != 0 {
+                let a = mi.rcWork;
+                let (x, y) = centered((a.left, a.top, a.right, a.bottom), r.right - r.left, r.bottom - r.top);
+                SetWindowPos(dlg, std::ptr::null_mut(), x, y, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+            }
+            UnhookWindowsHookEx(hook as _);
+            CENTER.set((owner, 0));
+        }
+        CallNextHookEx(std::ptr::null_mut(), code, w, l)
+    }
+}
+
 /// Системный диалог «Сохранить как»; `owner` — окно, над которым он встанет. `Ok(None)` — пользователь передумал.
 pub fn save_as_dialog(owner: isize, img: &RgbaImage, s: &Settings, title: &str) -> Result<Option<PathBuf>, String> {
     use windows_sys::Win32::UI::Controls::Dialogs::*;
@@ -48,8 +83,18 @@ pub fn save_as_dialog(owner: isize, img: &RgbaImage, s: &Settings, title: &str) 
     // расширение не дописывает диалог (он взял бы формат из настроек) — дописываем по выбранному фильтру
     ofn.Flags = OFN_OVERWRITEPROMPT | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR;
     let _ = std::fs::create_dir_all(&s.shots_dir);
-    // SAFETY: все буферы живут до конца вызова, размеры указаны
-    if unsafe { GetSaveFileNameW(&mut ofn) } == 0 { return Ok(None); }
+    // SAFETY: все буферы живут до конца вызова, размеры указаны; хук — только на этот поток
+    let ok = unsafe {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{SetWindowsHookExW, UnhookWindowsHookEx, WH_CBT};
+        use windows_sys::Win32::System::Threading::GetCurrentThreadId;
+        let hook = SetWindowsHookExW(WH_CBT, Some(center_dialog), std::ptr::null_mut(), GetCurrentThreadId());
+        CENTER.set((owner, hook as isize));
+        let ok = GetSaveFileNameW(&mut ofn);
+        // диалог так и не активировался — снять хук самим
+        if CENTER.get().1 != 0 { UnhookWindowsHookEx(hook); CENTER.set((0, 0)); }
+        ok
+    };
+    if ok == 0 { return Ok(None); }
     let n = file.iter().position(|&c| c == 0).unwrap_or(file.len());
     // shortcut: для имени без расширения диалог не спросит о перезаписи — сойдёт, имя по шаблону уникально
     let path = with_ext(PathBuf::from(String::from_utf16_lossy(&file[..n])), ofn.nFilterIndex);
@@ -150,6 +195,14 @@ mod tests {
         assert_eq!(format_for(Path::new("a.webp"), 1), ImageFormat::Webp);
         assert_eq!(format_for(Path::new("a"), 2), ImageFormat::Jpeg);
         assert_eq!(format_for(Path::new("a.txt"), 0), ImageFormat::Png);
+    }
+
+    #[test]
+    fn dialog_centered_on_overlay_monitor() {
+        // левый монитор -2560..0, диалог 800×600
+        assert_eq!(centered((-2560, 0, 0, 1400), 800, 600), (-1680, 400));
+        // больше области — левым верхним углом в область
+        assert_eq!(centered((0, 0, 1000, 500), 1200, 700), (0, 0));
     }
 
     #[test]
