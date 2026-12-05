@@ -116,6 +116,8 @@ export component Overlay inherits Window {
     in property <int> next-number: 1;
     // короткое сообщение под инструментами («Текст скопирован»): уведомления Windows поверх полного экрана не видны
     in property <string> status;
+    // выделение под запись видео: в меню только «Весь этот экран»
+    in property <bool> record-mode;
 
     callback finished(PxRect);
     // 0 — весь этот экран, 1 — все экраны, 2 — активное окно
@@ -153,6 +155,9 @@ export component Overlay inherits Window {
     private property <int> text-y;
     private property <bool> colors-open;
     private property <bool> picking;
+    private property <bool> menu-open;
+    private property <length> menu-x;
+    private property <length> menu-y;
 
     private property <length> sl: sel.x * 1phx;
     private property <length> st: sel.y * 1phx;
@@ -204,19 +209,16 @@ export component Overlay inherits Window {
     if cut: Dashes { x: sl - 1px; y: st; vertical: true; len: sel.h * 1phx; }
     if cut: Dashes { x: sr; y: st; vertical: true; len: sel.h * 1phx; }
 
-    ContextMenuArea {
-        enabled: !editing;
-        Menu {
-            MenuItem { title: "Весь этот экран"; activated => { root.menu(0); } }
-            MenuItem { title: "Все экраны"; activated => { root.menu(1); } }
-            MenuItem { title: "Активное окно"; activated => { root.menu(2); } }
-            MenuSeparator {}
-            MenuItem { title: "Отмена"; activated => { root.cancel(); } }
-        }
-        ta := TouchArea {
+    // меню правой кнопки рисуется внутри оверлея: всплывающее окно Slint уходило под окно «поверх всех»
+    ta := TouchArea {
             mouse-cursor: crosshair;
             enabled: !done || editing;
             pointer-event(ev) => {
+                if ev.kind == PointerEventKind.down && root.menu-open { root.menu-open = false; return; }
+                if ev.button == PointerEventButton.right && ev.kind == PointerEventKind.down && !root.editing && !root.dragging {
+                    root.menu-x = self.mouse-x; root.menu-y = self.mouse-y; root.menu-open = true;
+                    return;
+                }
                 if ev.button != PointerEventButton.left { return; }
                 if ev.kind == PointerEventKind.down {
                     if root.picking {
@@ -232,6 +234,8 @@ export component Overlay inherits Window {
                             ti.focus();
                             return;
                         }
+                        // поставленный номер не закрываем превью следующего, пока мышь не сдвинется
+                        if root.tool == 7 { root.hold-x = mx; root.hold-y = my; }
                         root.drawing = true;
                         root.draw-begin(mx, my);
                         return;
@@ -256,11 +260,12 @@ export component Overlay inherits Window {
                     root.sel = { x: min(sx, mx), y: min(sy, my), w: abs(mx - sx) + 1, h: abs(my - sy) + 1 };
                 } else if root.drawing { root.draw-move(mx, my); }
             }
-        }
     }
 
     // «Номер»: кружок со следующей цифрой едет за курсором — видно, что и где поставится
-    if editing && tool == 7 && !picking && !texting && ta.has-hover && inside(mx, my): Rectangle {
+    property <int> hold-x: -1;
+    property <int> hold-y: -1;
+    if editing && tool == 7 && !(mx == hold-x && my == hold-y) && !picking && !texting && ta.has-hover && inside(mx, my): Rectangle {
         property <length> r: (8 + 2 * root.thickness) * 1phx;
         x: (mx + 0.5) * 1phx - r;
         y: (my + 0.5) * 1phx - r;
@@ -282,22 +287,20 @@ export component Overlay inherits Window {
         }
     }
 
-    // маркеры рамки и полосы для перетаскивания — пока нет пометок
+    // маркеры рамки и полосы для перетаскивания — пока нет пометок.
+    // Список постоянный, место считается внутри: список из координат пересоздавался бы
+    // на каждом сдвиге рамки, и маркер под мышью пропадал вместе с захватом.
+    // Полосы (hx 3): hy 0 — верх, 1 — низ, 2 — лево, 3 — право.
     for h in (handles ? [
-        { hx: 3, hy: 0, x: sl, y: st - 4px, w: sel.w * 1phx, h: 8px },
-        { hx: 3, hy: 0, x: sl, y: sb - 4px, w: sel.w * 1phx, h: 8px },
-        { hx: 3, hy: 0, x: sl - 4px, y: st, w: 8px, h: sel.h * 1phx },
-        { hx: 3, hy: 0, x: sr - 4px, y: st, w: 8px, h: sel.h * 1phx },
-        { hx: 0, hy: 0, x: sl - 4px, y: st - 4px, w: 8px, h: 8px },
-        { hx: 1, hy: 0, x: (sl + sr) / 2 - 4px, y: st - 4px, w: 8px, h: 8px },
-        { hx: 2, hy: 0, x: sr - 4px, y: st - 4px, w: 8px, h: 8px },
-        { hx: 0, hy: 1, x: sl - 4px, y: (st + sb) / 2 - 4px, w: 8px, h: 8px },
-        { hx: 2, hy: 1, x: sr - 4px, y: (st + sb) / 2 - 4px, w: 8px, h: 8px },
-        { hx: 0, hy: 2, x: sl - 4px, y: sb - 4px, w: 8px, h: 8px },
-        { hx: 1, hy: 2, x: (sl + sr) / 2 - 4px, y: sb - 4px, w: 8px, h: 8px },
-        { hx: 2, hy: 2, x: sr - 4px, y: sb - 4px, w: 8px, h: 8px },
+        { hx: 3, hy: 0 }, { hx: 3, hy: 1 }, { hx: 3, hy: 2 }, { hx: 3, hy: 3 },
+        { hx: 0, hy: 0 }, { hx: 1, hy: 0 }, { hx: 2, hy: 0 },
+        { hx: 0, hy: 1 }, { hx: 2, hy: 1 },
+        { hx: 0, hy: 2 }, { hx: 1, hy: 2 }, { hx: 2, hy: 2 },
     ] : []): Handle {
-        x: h.x; y: h.y; width: h.w; height: h.h;
+        x: h.hx == 3 ? (h.hy == 2 ? sl - 4px : h.hy == 3 ? sr - 4px : sl) : (h.hx == 0 ? sl : h.hx == 1 ? (sl + sr) / 2 : sr) - 4px;
+        y: h.hx == 3 ? (h.hy == 0 ? st - 4px : h.hy == 1 ? sb - 4px : st) : (h.hy == 0 ? st : h.hy == 1 ? (st + sb) / 2 : sb) - 4px;
+        width: h.hx == 3 && h.hy < 2 ? sel.w * 1phx : 8px;
+        height: h.hx == 3 && h.hy >= 2 ? sel.h * 1phx : 8px;
         hx: h.hx; hy: h.hy;
         grab(px, py) => { root.g-sel = root.sel; root.gx = px; root.gy = py; }
         drag(px, py) => { root.sel = root.resized(root.g-sel, self.hx, self.hy, px - root.gx, py - root.gy); }
@@ -312,7 +315,7 @@ export component Overlay inherits Window {
         key-pressed(ev) => {
             if ev.text == Key.Escape {
                 if root.texting { root.texting = false; ti.text = ""; keys.focus(); return accept; }
-                if root.picking || root.colors-open { root.picking = false; root.colors-open = false; return accept; }
+                if root.picking || root.colors-open || root.menu-open { root.picking = false; root.colors-open = false; root.menu-open = false; return accept; }
                 root.cancel();
                 return accept;
             }
@@ -331,6 +334,9 @@ export component Overlay inherits Window {
         ti := TextInput {
             x: root.text-x * 1phx;
             y: root.text-y * 1phx;
+            // родитель — FocusScope 0×0: без своего размера поле наследует нулевую ширину и обрезает текст
+            width: root.width - self.x;
+            height: self.preferred-height;
             visible: root.texting;
             enabled: root.texting;
             single-line: true;
@@ -455,11 +461,36 @@ export component Overlay inherits Window {
         }
     }
 
+    if menu-open: Panel {
+        x: min(root.menu-x, root.width - self.width - 4px);
+        y: min(root.menu-y, root.height - self.height - 4px);
+        width: 220px;
+        height: ml.preferred-height;
+        ml := VerticalLayout {
+            padding: 4px;
+            for m in root.record-mode
+                ? [{ id: 0, t: "Весь этот экран" }, { id: -1, t: "Отмена" }]
+                : [{ id: 0, t: "Весь этот экран" }, { id: 1, t: "Все экраны" }, { id: 2, t: "Активное окно" }, { id: -1, t: "Отмена" }]: Rectangle {
+                height: 32px;
+                border-radius: Theme.radius-control;
+                background: mt.has-hover ? Theme.subtle : transparent;
+                Text { x: 12px; text: m.t; color: Theme.text; font-family: Theme.font; font-size: Theme.body; vertical-alignment: center; }
+                mt := TouchArea {
+                    clicked => {
+                        root.menu-open = false;
+                        if m.id < 0 { root.cancel(); } else { root.menu(m.id); }
+                    }
+                }
+            }
+        }
+    }
+
     // пипетка: лупа 8× (15×15 пикселей кадра в квадрате 120×120) рядом с курсором
     if picking: Panel {
         x: ta.mouse-x + 24px + self.width <= root.width ? ta.mouse-x + 24px : ta.mouse-x - 24px - self.width;
         y: ta.mouse-y + 24px + self.height <= root.height ? ta.mouse-y + 24px : ta.mouse-y - 24px - self.height;
-        width: 128px;
+        // подпись длиннее лупы — панель по подписи
+        width: max(128px, 36px + lbl.preferred-width);
         height: 152px;
         clip: true;
         Image {
@@ -480,7 +511,7 @@ export component Overlay inherits Window {
             x: 8px; y: 130px; width: 16px; height: 16px; border-radius: 3px;
             background: root.pick(mx, my); border-width: 1px; border-color: Theme.control-stroke;
         }
-        Text {
+        lbl := Text {
             x: 30px; y: 128px; height: 20px; vertical-alignment: center;
             text: "Клик — взять цвет"; color: Theme.secondary; font-family: Theme.font; font-size: Theme.caption;
         }

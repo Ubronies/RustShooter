@@ -29,6 +29,41 @@ fn with_ext(p: PathBuf, filter: u32) -> PathBuf {
     s.into()
 }
 
+/// Левый верхний угол окна w×h по центру области (left, top, right, bottom); большое окно — в угол области.
+fn centered(a: (i32, i32, i32, i32), w: i32, h: i32) -> (i32, i32) {
+    (a.0 + ((a.2 - a.0 - w) / 2).max(0), a.1 + ((a.3 - a.1 - h) / 2).max(0))
+}
+
+thread_local! {
+    // окно-владелец диалога и хук, который ставит диалог на его монитор
+    static CENTER: std::cell::Cell<(isize, isize)> = const { std::cell::Cell::new((0, 0)) };
+}
+
+/// Диалог Windows встаёт на основной монитор, даже если владелец на другом:
+/// при первой активации переносим его в центр монитора владельца. Хук диалога не годится — он включает старый вид.
+unsafe extern "system" fn center_dialog(code: i32, w: usize, l: isize) -> isize {
+    use windows_sys::Win32::Graphics::Gdi::{GetMonitorInfoW, MonitorFromWindow, MONITORINFO, MONITOR_DEFAULTTONEAREST};
+    use windows_sys::Win32::UI::WindowsAndMessaging::*;
+    let (owner, hook) = CENTER.get();
+    // SAFETY: окна этого потока; хук снимается один раз
+    unsafe {
+        if code == HCBT_ACTIVATE as i32 && hook != 0 {
+            let dlg = w as windows_sys::Win32::Foundation::HWND;
+            let mut mi: MONITORINFO = std::mem::zeroed();
+            mi.cbSize = size_of::<MONITORINFO>() as u32;
+            let mut r = std::mem::zeroed();
+            if GetMonitorInfoW(MonitorFromWindow(owner as _, MONITOR_DEFAULTTONEAREST), &mut mi) != 0 && GetWindowRect(dlg, &mut r) != 0 {
+                let a = mi.rcWork;
+                let (x, y) = centered((a.left, a.top, a.right, a.bottom), r.right - r.left, r.bottom - r.top);
+                SetWindowPos(dlg, std::ptr::null_mut(), x, y, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+            }
+            UnhookWindowsHookEx(hook as _);
+            CENTER.set((owner, 0));
+        }
+        CallNextHookEx(std::ptr::null_mut(), code, w, l)
+    }
+}
+
 /// Системный диалог «Сохранить как»; `owner` — окно, над которым он встанет. `Ok(None)` — пользователь передумал.
 pub fn save_as_dialog(owner: isize, img: &RgbaImage, s: &Settings, title: &str) -> Result<Option<PathBuf>, String> {
     use windows_sys::Win32::UI::Controls::Dialogs::*;
@@ -48,8 +83,18 @@ pub fn save_as_dialog(owner: isize, img: &RgbaImage, s: &Settings, title: &str) 
     // расширение не дописывает диалог (он взял бы формат из настроек) — дописываем по выбранному фильтру
     ofn.Flags = OFN_OVERWRITEPROMPT | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR;
     let _ = std::fs::create_dir_all(&s.shots_dir);
-    // SAFETY: все буферы живут до конца вызова, размеры указаны
-    if unsafe { GetSaveFileNameW(&mut ofn) } == 0 { return Ok(None); }
+    // SAFETY: все буферы живут до конца вызова, размеры указаны; хук — только на этот поток
+    let ok = unsafe {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{SetWindowsHookExW, UnhookWindowsHookEx, WH_CBT};
+        use windows_sys::Win32::System::Threading::GetCurrentThreadId;
+        let hook = SetWindowsHookExW(WH_CBT, Some(center_dialog), std::ptr::null_mut(), GetCurrentThreadId());
+        CENTER.set((owner, hook as isize));
+        let ok = GetSaveFileNameW(&mut ofn);
+        // диалог так и не активировался — снять хук самим
+        if CENTER.get().1 != 0 { UnhookWindowsHookEx(hook); CENTER.set((0, 0)); }
+        ok
+    };
+    if ok == 0 { return Ok(None); }
     let n = file.iter().position(|&c| c == 0).unwrap_or(file.len());
     // shortcut: для имени без расширения диалог не спросит о перезаписи — сойдёт, имя по шаблону уникально
     let path = with_ext(PathBuf::from(String::from_utf16_lossy(&file[..n])), ofn.nFilterIndex);
@@ -62,13 +107,23 @@ pub fn save_as_dialog(owner: isize, img: &RgbaImage, s: &Settings, title: &str) 
 pub fn print(img: &RgbaImage) -> Result<(), String> {
     let p = std::env::temp_dir().join(format!("RustShooter-print-{}.png", std::process::id()));
     std::fs::write(&p, output::encode(img, ImageFormat::Png, 90)?).map_err(|e| e.to_string())?;
-    let (verb, file) = (wide("print"), wide(&p.to_string_lossy()));
+    if !shell("print", &p.to_string_lossy()) { return Err("нет программы для печати картинок".into()); }
+    Ok(())
+}
+
+/// Системное действие для файла, папки или ссылки (как двойной клик в Проводнике).
+fn shell(verb: &str, target: &str) -> bool {
+    let (verb, file) = (wide(verb), wide(target));
     // SAFETY: строки с NUL
     let r = unsafe {
         windows_sys::Win32::UI::Shell::ShellExecuteW(std::ptr::null_mut(), verb.as_ptr(), file.as_ptr(), std::ptr::null(), std::ptr::null(), 1)
     };
-    if r as isize <= 32 { return Err("нет программы для печати картинок".into()); }
-    Ok(())
+    r as isize > 32
+}
+
+/// Открыть ссылку в браузере или папку в Проводнике.
+pub fn open(target: &str) {
+    if !shell("open", target) { crate::tray::toast("RustShooter", &format!("Не открылось: {target}")); }
 }
 
 /// Распознать текст встроенным распознавателем Windows (языки — из профиля пользователя). Строки — через \n.
@@ -79,12 +134,19 @@ pub fn ocr(img: &RgbaImage) -> Result<String, String> {
     let e = |e: windows::core::Error| e.message().to_string();
     let engine = OcrEngine::TryCreateFromUserProfileLanguages().map_err(|_| "в Windows не установлен язык распознавания".to_string())?;
     let max = OcrEngine::MaxImageDimension().map_err(e)?;
-    // мелкий шрифт распознаётся лучше увеличенным; огромные кадры уменьшаем до предела движка
-    let k = if img.width().max(img.height()) < 800 { 2.0 } else { 1.0f32 }.min(max as f32 / img.width().max(img.height()) as f32);
+    // движок уверенно читает буквы от ~20 px: экранный шрифт увеличиваем втрое, огромные кадры — до предела движка
+    let k = 3.0f32.min(max as f32 / img.width().max(img.height()) as f32);
     let img = if k != 1.0 {
         image::imageops::resize(img, (img.width() as f32 * k) as u32, (img.height() as f32 * k) as u32, image::imageops::FilterType::CatmullRom)
     } else { img.clone() };
-    let bgra: Vec<u8> = img.as_raw().chunks_exact(4).flat_map(|p| [p[2], p[1], p[0], 255]).collect();
+    // светлое на тёмном (тёмные темы) движок путает — переворачиваем в тёмное на светлом
+    let luma = |p: &[u8]| (p[0] as u32 * 3 + p[1] as u32 * 6 + p[2] as u32) / 10;
+    let dark = img.as_raw().chunks_exact(4).map(|p| luma(p) as u64).sum::<u64>() / (img.width() as u64 * img.height() as u64).max(1) < 128;
+    let bgra: Vec<u8> = img.as_raw().chunks_exact(4).flat_map(|p| {
+        let v = luma(p) as u8;
+        let v = if dark { 255 - v } else { v };
+        [v, v, v, 255]
+    }).collect();
     let buf = CryptographicBuffer::CreateFromByteArray(&bgra).map_err(e)?;
     let bmp = SoftwareBitmap::CreateCopyFromBuffer(&buf, BitmapPixelFormat::Bgra8, img.width() as i32, img.height() as i32).map_err(e)?;
     let res = engine.RecognizeAsync(&bmp).map_err(e)?.join().map_err(e)?;
@@ -146,6 +208,14 @@ mod tests {
     }
 
     #[test]
+    fn dialog_centered_on_overlay_monitor() {
+        // левый монитор -2560..0, диалог 800×600
+        assert_eq!(centered((-2560, 0, 0, 1400), 800, 600), (-1680, 400));
+        // больше области — левым верхним углом в область
+        assert_eq!(centered((0, 0, 1000, 500), 1200, 700), (0, 0));
+    }
+
+    #[test]
     fn missing_extension_comes_from_chosen_filter() {
         assert_eq!(with_ext(PathBuf::from("a"), 2), PathBuf::from("a.jpg"));
         assert_eq!(with_ext(PathBuf::from("a.png"), 2), PathBuf::from("a.png"));
@@ -160,5 +230,15 @@ mod tests {
         let img = d.render();
         let t = std::thread::spawn(move || ocr(&img)).join().unwrap().unwrap();
         assert!(t.to_lowercase().contains("hello"), "{t:?}");
+    }
+    /// Тёмная тема и мелкий шрифт на широком кадре — как Блокнот на 1440p.
+    #[test]
+    fn ocr_reads_small_light_text_on_dark() {
+        use rustshooter::editor::{Doc, Pt, Shape};
+        let mut d = Doc::new(image::RgbaImage::from_pixel(900, 120, image::Rgba([40, 40, 40, 255])));
+        d.push(Shape::Text { at: Pt { x: 8.0, y: 10.0 }, text: "Hello world RustShooter 12345".into(), size: 13.0, color: 0xD0D0D0 });
+        let img = d.render();
+        let t = std::thread::spawn(move || ocr(&img)).join().unwrap().unwrap();
+        assert!(t.contains("Hello world RustShooter 12345"), "{t:?}");
     }
 }

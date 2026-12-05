@@ -7,7 +7,8 @@ use slint::{ComponentHandle, Image, PhysicalPosition, PhysicalSize, Rgba8Pixel, 
 use std::cell::RefCell;
 use std::rc::Rc;
 
-pub enum Mode { Region, Monitor, Desktop, Window }
+/// Record — выделение под запись видео: как Region, но в меню только «Весь этот экран».
+pub enum Mode { Region, Monitor, Desktop, Window, Record }
 
 pub enum Outcome {
     /// `rect` — (x, y, w, h) в пикселях `shot`.
@@ -112,7 +113,7 @@ fn open_with(mode: Mode, settings: &Settings, done: Done) {
     // активное окно запоминаем до того, как оверлей сам станет активным
     let fg = capture::foreground_window_rect();
     let grabbed = match mode {
-        Mode::Region | Mode::Monitor => { let m = capture::monitor_under_cursor(); capture::grab_monitor(&m, cursor).map(|s| (s, Some(m))) }
+        Mode::Region | Mode::Monitor | Mode::Record => { let m = capture::monitor_under_cursor(); capture::grab_monitor(&m, cursor).map(|s| (s, Some(m))) }
         Mode::Desktop | Mode::Window => capture::grab_all(cursor).map(|s| (s, None)),
     };
     let (shot, mon) = match grabbed {
@@ -128,13 +129,13 @@ fn open_with(mode: Mode, settings: &Settings, done: Done) {
                 None => finish(&done, Outcome::Cancelled),
             };
         }
-        Mode::Region | Mode::Desktop => {}
+        Mode::Region | Mode::Desktop | Mode::Record => {}
     }
 
 
     let ui = prepare(&shot);
-
-    if settings.remember_area {
+    ui.set_record_mode(matches!(mode, Mode::Record));
+    if settings.remember_area && !matches!(mode, Mode::Record) {
         let dev = mon.as_ref().map(|m| m.device.as_str()).unwrap_or("*");
         if let Some(a) = settings.last_area.as_ref().filter(|a| a.monitor == dev).and_then(|a| a.clamp_to(w, h)) {
             ui.set_sel(PxRect { x: a.x, y: a.y, w: a.w as i32, h: a.h as i32 });
@@ -219,5 +220,57 @@ mod tests {
         let r = Rect { left: -100, top: 100, right: 300, bottom: 200 };
         assert_eq!(to_local(r, &s), Some((2460, 100, 100, 100)));
         assert_eq!(to_local(Rect { left: 10, top: 0, right: 20, bottom: 10 }, &s), None);
+    }
+
+    #[test]
+    fn handle_drag_follows_every_move() {
+        use slint::platform::{PointerEventButton, WindowEvent};
+        use slint::LogicalPosition;
+        crate::test_ui::init();
+        let ui = Overlay::new().unwrap();
+        ui.window().set_size(slint::PhysicalSize::new(400, 300));
+        ui.set_shot(slint::Image::from_rgba8(slint::SharedPixelBuffer::new(400, 300)));
+        ui.set_sel(PxRect { x: 100, y: 100, w: 100, h: 100 });
+        ui.set_has_sel(true);
+        ui.set_done(true);
+        ui.set_editing(true);
+        ui.show().unwrap();
+        let w = ui.window();
+        let at = |x: f32, y: f32| LogicalPosition::new(x, y);
+        // правый нижний маркер — в (200, 200)
+        w.dispatch_event(WindowEvent::PointerPressed { position: at(200.0, 200.0), button: PointerEventButton::Left });
+        for p in [210.0, 220.0, 230.0] { w.dispatch_event(WindowEvent::PointerMoved { position: at(p, p) }); }
+        w.dispatch_event(WindowEvent::PointerReleased { position: at(230.0, 230.0), button: PointerEventButton::Left });
+        assert_eq!(ui.get_sel(), PxRect { x: 100, y: 100, w: 130, h: 130 });
+    }
+    #[test]
+    fn number_preview_hides_after_click_until_mouse_moves() {
+        use slint::platform::{PointerEventButton, WindowEvent};
+        use slint::LogicalPosition;
+        crate::test_ui::init();
+        let ui = Overlay::new().unwrap();
+        ui.window().set_size(slint::PhysicalSize::new(400, 300));
+        let mut black = slint::SharedPixelBuffer::<slint::Rgba8Pixel>::new(400, 300);
+        for p in black.make_mut_slice() { *p = slint::Rgba8Pixel { r: 0, g: 0, b: 0, a: 255 }; }
+        ui.set_shot(slint::Image::from_rgba8(black));
+        ui.set_sel(PxRect { x: 0, y: 0, w: 400, h: 300 });
+        ui.set_has_sel(true);
+        ui.set_done(true);
+        ui.set_editing(true);
+        ui.set_locked(true);
+        ui.set_tool(7);
+        ui.set_thickness(4);
+        ui.show().unwrap();
+        let w = ui.window();
+        let at = |x: f32, y: f32| LogicalPosition::new(x, y);
+        // белый край кружка-превью слева от цифры
+        let white = || { let b = crate::test_ui::render(400, 300); let p = b[100 * 400 + 90]; p[0] > 200 && p[1] > 200 };
+        w.dispatch_event(WindowEvent::PointerMoved { position: at(100.0, 100.0) });
+        assert!(white(), "превью у курсора");
+        w.dispatch_event(WindowEvent::PointerPressed { position: at(100.0, 100.0), button: PointerEventButton::Left });
+        w.dispatch_event(WindowEvent::PointerReleased { position: at(100.0, 100.0), button: PointerEventButton::Left });
+        assert!(!white(), "поставленный номер не закрыт превью следующего");
+        w.dispatch_event(WindowEvent::PointerMoved { position: at(101.0, 100.0) });
+        assert!(white(), "сдвинули мышь — превью вернулось");
     }
 }
