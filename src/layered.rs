@@ -30,6 +30,8 @@ impl Layered {
         (!h.is_null()).then_some(Layered(h))
     }
 
+    pub fn hwnd(&self) -> HWND { self.0 }
+
     /// Не попадать в запись экрана и скриншоты (Windows 10 2004+).
     pub fn exclude_from_capture(&self) {
         // SAFETY: своё окно

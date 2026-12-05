@@ -13,6 +13,7 @@ mod record_ui;
 mod layered;
 mod draw_layer;
 mod highlight_ui;
+mod camera_ui;
 use tray::TrayCmd;
 use rustshooter::hotkeys::Action;
 use rustshooter::settings::TrayClick;

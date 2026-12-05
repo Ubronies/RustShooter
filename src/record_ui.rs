@@ -28,6 +28,7 @@ struct Session {
     note: String,
     loud: u32,
     _highlight: Option<crate::highlight_ui::Highlight>,
+    _camera: Option<crate::camera_ui::Bubble>,
 }
 
 thread_local! {
@@ -123,7 +124,7 @@ fn open_session(mon: MonitorInfo, area: (u32, u32, u32, u32)) {
     let frame = frame(&mon, area);
     S.with(|c| *c.borrow_mut() = Some(Session {
         state: RecState::Ready, mon, area, rec: None, panel, _frame: frame,
-        timer: slint::Timer::default(), note: String::new(), loud: 0, _highlight: None,
+        timer: slint::Timer::default(), note: String::new(), loud: 0, _highlight: None, _camera: None,
     }));
     // окно winit появляется на следующем проходе цикла: тогда прячем его от захвата и только потом пишем
     slint::Timer::single_shot(Duration::from_millis(60), move || {
@@ -162,6 +163,17 @@ fn start_recording() {
             ses.rec = Some(r);
             ses.state = RecState::Recording;
             ses._highlight = crate::highlight_ui::start(s.highlight_cursor, s.highlight_clicks);
+            if let Some(id) = s.camera.as_deref() {
+                let at = (ses.mon.rect.left + ses.area.0 as i32, ses.mon.rect.top + (ses.area.1 + ses.area.3) as i32);
+                match crate::camera_ui::start(id, s.cam_size, ses.mon.scale, at) {
+                    Ok(b) => ses._camera = Some(b),
+                    Err(e) => {
+                        if !ses.note.is_empty() { ses.note.push('\n'); }
+                        ses.note += &format!("Камера не подключилась: {e}");
+                        ses.panel.set_message(ses.note.as_str().into());
+                    }
+                }
+            }
             ses.panel.set_started(true);
             ses.timer.start(slint::TimerMode::Repeated, Duration::from_millis(500), tick);
         }))
