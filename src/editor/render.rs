@@ -73,7 +73,7 @@ fn draw(pm: &mut Pixmap, s: &Shape) {
         Shape::Blur { a, b } => pixelate(pm, *a, *b),
         Shape::Text { at, text, size, color } => {
             let f = font();
-            let sf = f.as_scaled(PxScale::from(*size));
+            let sf = f.as_scaled(em(f, *size));
             let mut y = at.y + sf.ascent();
             for line in text.lines() {
                 glyphs(pm, f, line, at.x, y, *size, *color);
@@ -81,17 +81,16 @@ fn draw(pm: &mut Pixmap, s: &Shape) {
             }
         }
         Shape::Number { at, n, r, color } => {
-            // белый кружок, кольцо и цифра — цветом инструмента
-            let ring = (r * 0.16).max(2.0);
+            // белый кружок, кольцо и цифра — цветом инструмента. Пропорции те же, что у кружка под курсором (overlay.slint)
+            let ring = (r * 0.2).max(2.0);
             if let Some(c) = PathBuilder::from_circle(at.x, at.y, *r) { pm.fill_path(&c, &paint(0xFFFFFF, 255), FillRule::Winding, id, None); }
             if let Some(c) = PathBuilder::from_circle(at.x, at.y, r - ring / 2.0) { pm.stroke_path(&c, &paint(*color, 255), &stroke(ring, LineCap::Round), id, None); }
             let text = n.to_string();
-            let size = r * if text.len() > 1 { 1.0 } else { 1.25 };
-            let sf = bold().as_scaled(PxScale::from(size));
-            let width: f32 = text.chars().map(|c| sf.h_advance(bold().glyph_id(c))).sum();
-            // цифры без выносных элементов: центрируем по высоте цифры (~0.7 кегля)
-            let baseline = at.y + size * 0.36;
-            glyphs(pm, bold(), &text, at.x - width / 2.0, baseline, size, *color);
+            let size = r * if text.len() > 1 { 0.8 } else { 1.0 };
+            // центр по самим штрихам цифры, а не по строке
+            if let Some(b) = ink_bounds(bold(), &text, size) {
+                glyphs(pm, bold(), &text, at.x - (b.min.x + b.max.x) / 2.0, at.y - (b.min.y + b.max.y) / 2.0, size, *color);
+            }
         }
     }
 }
@@ -158,8 +157,29 @@ fn bold() -> &'static FontArc {
 }
 
 /// Строка глифов от (x, baseline): покрытие глифа смешиваем с пикселями вручную.
+/// `size` — кегль (em), как font-size в Slint; ab_glyph же считает PxScale высотой строки.
+fn em(f: &FontArc, size: f32) -> PxScale { f.pt_to_px_scale(size).unwrap_or(PxScale::from(size)) }
+
+/// Рамка глифов строки с базовой линией в (0, 0).
+fn ink_bounds(f: &FontArc, text: &str, size: f32) -> Option<ab_glyph::Rect> {
+    let (scale, mut pen, mut out): (PxScale, f32, Option<ab_glyph::Rect>) = (em(f, size), 0.0, None);
+    let sf = f.as_scaled(scale);
+    for ch in text.chars() {
+        let id = f.glyph_id(ch);
+        if let Some(og) = f.outline_glyph(id.with_scale_and_position(scale, ab_glyph::point(pen, 0.0))) {
+            let b = og.px_bounds();
+            out = Some(match out {
+                None => b,
+                Some(o) => ab_glyph::Rect { min: ab_glyph::point(o.min.x.min(b.min.x), o.min.y.min(b.min.y)), max: ab_glyph::point(o.max.x.max(b.max.x), o.max.y.max(b.max.y)) },
+            });
+        }
+        pen += sf.h_advance(id);
+    }
+    out
+}
+
 fn glyphs(pm: &mut Pixmap, f: &FontArc, text: &str, x: f32, baseline: f32, size: f32, color: u32) {
-    let scale = PxScale::from(size);
+    let scale = em(f, size);
     let sf = f.as_scaled(scale);
     let (w, h) = (pm.width() as i32, pm.height() as i32);
     let (r, g, b) = (((color >> 16) & 0xFF) as f32, ((color >> 8) & 0xFF) as f32, (color & 0xFF) as f32);
@@ -258,6 +278,33 @@ mod tests {
             .filter(|(_, _, p)| red(p))
             .count();
         assert!(digit > 5, "цифра — цветом инструмента");
+    }
+
+    /// Рамка пикселей цвета `pred`: (x0, y0, x1, y1).
+    fn bbox(img: &RgbaImage, pred: impl Fn(&image::Rgba<u8>) -> bool, within: impl Fn(u32, u32) -> bool) -> (u32, u32, u32, u32) {
+        img.enumerate_pixels().filter(|(x, y, p)| within(*x, *y) && pred(p))
+            .fold((u32::MAX, u32::MAX, 0, 0), |(a, b, c, d), (x, y, _)| (a.min(x), b.min(y), c.max(x), d.max(y)))
+    }
+
+    #[test]
+    fn number_digit_centered_and_em_sized() {
+        let mut d = doc(60, 60);
+        d.push(Shape::Number { at: pt(30.0, 30.0), n: 8, r: 20.0, color: 0xFF0000 });
+        let img = d.render();
+        let (x0, y0, x1, y1) = bbox(&img, |p| p.0[0] > 200 && p.0[1] < 120, |x, y| (x as f32 - 30.0).powi(2) + (y as f32 - 30.0).powi(2) < 14.0f32.powi(2));
+        let (cx, cy) = ((x0 + x1) as f32 / 2.0, (y0 + y1) as f32 / 2.0);
+        assert!((cx - 30.0).abs() <= 1.5 && (cy - 30.0).abs() <= 1.5, "цифра не по центру: ({cx}, {cy})");
+        // кегль = радиус (20 px), как у кружка под курсором в Slint: высота цифры ~0.7 кегля
+        assert!(y1 - y0 + 1 >= 13, "цифра мелкая: {} px", y1 - y0 + 1);
+    }
+
+    #[test]
+    fn text_size_is_em_like_slint() {
+        let mut d = doc(120, 80);
+        d.push(Shape::Text { at: pt(5.0, 5.0), text: "H".into(), size: 40.0, color: 0x000000 });
+        let (_, y0, _, y1) = bbox(&d.render(), |p| p.0[0] < 128, |_, _| true);
+        // заглавная Segoe UI ~0.7 кегля = 28 px; с кеглем-как-высотой-строки было бы ~21
+        assert!(y1 - y0 + 1 >= 26, "текст мельче, чем в поле ввода: {} px", y1 - y0 + 1);
     }
 
     #[test]

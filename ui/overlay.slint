@@ -258,14 +258,17 @@ export component Overlay inherits Window {
         height: 2 * r;
         border-radius: r;
         background: white;
-        border-width: max(2phx, r * 0.16);
+        border-width: max(2phx, r * 0.2);
         border-color: root.ink;
+        // пропорции — как в render.rs; Slint центрирует строку, а цифра у Segoe UI ниже её центра на ~0.064 кегля
+        property <length> fs: r * (root.next-number > 9 ? 0.8 : 1.0);
         Text {
+            y: (parent.height - self.height) / 2 - parent.fs * 0.064;
             text: root.next-number;
             color: root.ink;
             font-family: "Segoe UI";
             font-weight: 700;
-            font-size: parent.r * (root.next-number > 9 ? 1.0 : 1.25);
+            font-size: parent.fs;
         }
     }
 
