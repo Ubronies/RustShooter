@@ -125,8 +125,20 @@ unsafe fn set_icon(h: HWND, op: u32) {
     unsafe { Shell_NotifyIconW(op, &d) };
 }
 
+thread_local! {
+    /// Файл, который покажет Проводник по клику на последнее уведомление.
+    static TOAST_FILE: std::cell::RefCell<Option<std::path::PathBuf>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Уведомление; клик по нему открывает папку с выделенным файлом.
+pub fn toast_file(title: &str, text: &str, file: std::path::PathBuf) {
+    toast(title, text);
+    TOAST_FILE.with(|f| *f.borrow_mut() = Some(file));
+}
+
 /// Уведомление у значка; без значка — молча ничего.
 pub fn toast(title: &str, text: &str) {
+    TOAST_FILE.with(|f| *f.borrow_mut() = None);
     let h = WND.with(Cell::get);
     if h.is_null() { return; }
     let mut d = data(h);
@@ -190,6 +202,10 @@ unsafe extern "system" fn proc_(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRES
         WM_TRAY => match l as u32 {
             WM_LBUTTONUP => send(TrayCmd::Click),
             WM_RBUTTONUP => unsafe { menu(h) },
+            // NIN_BALLOONUSERCLICK
+            0x405 => if let Some(f) = TOAST_FILE.with(|f| f.borrow_mut().take()) {
+                let _ = std::process::Command::new("explorer").arg(format!("/select,{}", f.display())).spawn();
+            },
             _ => {}
         },
         WM_SETTINGCHANGE => unsafe { set_icon(h, NIM_MODIFY) }, // могла смениться тема панели задач

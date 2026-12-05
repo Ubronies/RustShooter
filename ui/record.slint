@@ -1,0 +1,84 @@
+// Окна записи видео: панель управления (в запись не попадает).
+import { Theme } from "theme.slint";
+
+component GlyphButton inherits Rectangle {
+    in property <string> glyph;
+    in property <string> tip;
+    in property <bool> checked;
+    in property <color> tint: Theme.text;
+    callback clicked();
+    width: 36px;
+    height: 36px;
+    border-radius: Theme.radius-control;
+    background: checked ? Theme.selected : t.pressed ? Theme.subtle-pressed : t.has-hover ? Theme.subtle : transparent;
+    Text {
+        text: glyph; font-family: Theme.icons; font-size: 16px;
+        color: checked ? Theme.accent : tint;
+        horizontal-alignment: center; vertical-alignment: center;
+    }
+    t := TouchArea { mouse-cursor: pointer; clicked => { root.clicked(); } }
+}
+
+export component RecordPanel inherits Window {
+    title: "RustShooter — запись";
+    no-frame: true;
+    always-on-top: true;
+    background: Theme.card;
+    // размер — как PANEL в record_ui.rs
+    width: 268px;
+    height: message != "" ? 84px : 48px;
+    // false — область выбрана, ждём «Старт»
+    in property <bool> started;
+    in property <bool> paused;
+    in property <bool> muted;
+    // микрофона нет — кнопку не показываем
+    in property <bool> has-mic;
+    in property <bool> drawing;
+    in property <string> time: "00:00";
+    in property <string> message;
+    callback begin();
+    callback cancel();
+    callback stop();
+    callback toggle-pause();
+    callback toggle-mute();
+    callback toggle-draw();
+    // окно тянут за пустое место: сдвиг в логических px
+    callback drag(length, length);
+
+    VerticalLayout {
+        padding: 6px;
+        spacing: 4px;
+        HorizontalLayout {
+            spacing: 2px;
+            alignment: start;
+            // ручка перетаскивания и таймер
+            Rectangle {
+                width: 84px;
+                HorizontalLayout {
+                    padding-left: 6px;
+                    spacing: 6px;
+                    Rectangle {
+                        width: 10px; height: 10px; y: (parent.height - self.height) / 2; border-radius: 5px;
+                        background: !root.started ? Theme.secondary : root.paused ? #f59e0b : #e5483b;
+                    }
+                    Text { text: root.time; color: Theme.text; font-family: Theme.font; font-size: Theme.body; vertical-alignment: center; }
+                }
+                dt := TouchArea {
+                    mouse-cursor: move;
+                    moved => { if self.pressed { root.drag(self.mouse-x - self.pressed-x, self.mouse-y - self.pressed-y); } }
+                }
+            }
+            if !root.started: GlyphButton { glyph: "\u{E768}"; tint: #e5483b; tip: "Старт"; clicked => { root.begin(); } }
+            if !root.started: GlyphButton { glyph: "\u{E711}"; tip: "Отмена"; clicked => { root.cancel(); } }
+            if root.started: GlyphButton { glyph: root.paused ? "\u{E768}" : "\u{E769}"; tip: "Пауза (Shift+Pause)"; clicked => { root.toggle-pause(); } }
+            if root.started && root.has-mic: GlyphButton { glyph: root.muted ? "\u{F781}" : "\u{E720}"; checked: root.muted; tip: "Микрофон"; clicked => { root.toggle-mute(); } }
+            if root.started: GlyphButton { glyph: "\u{EE56}"; checked: root.drawing; tip: "Рисовать (Ctrl+Shift+D)"; clicked => { root.toggle-draw(); } }
+            if root.started: GlyphButton { glyph: "\u{E71A}"; tint: #e5483b; tip: "Стоп (Ctrl+Shift+PrtScr)"; clicked => { root.stop(); } }
+        }
+        if root.message != "": Text {
+            text: root.message; color: Theme.text; font-family: Theme.font; font-size: Theme.caption;
+            wrap: word-wrap; width: 260px;
+        }
+    }
+    Rectangle { border-width: 1px; border-color: Theme.card-stroke; }
+}

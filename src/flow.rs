@@ -62,7 +62,7 @@ pub fn on_action(a: Action) {
         Action::Window => overlay::Mode::Window,
         Action::Monitor => overlay::Mode::Monitor,
         Action::Desktop => overlay::Mode::Desktop,
-        Action::Record | Action::Pause | Action::Draw => return tray::toast("RustShooter", "Будет в следующей версии"),
+        Action::Record | Action::Pause | Action::Draw => return crate::record_ui::on_action(a),
     };
     let s = settings();
     let mon = capture::monitor_under_cursor();

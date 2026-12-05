@@ -251,7 +251,7 @@ pub fn show_pick_panel() {
             hide_pick_panel();
             match i {
                 0 => flow::on_action(Action::Region),
-                1 => tray::toast("RustShooter", "Запись видео будет в следующей версии"),
+                1 => flow::on_action(Action::Record),
                 _ => flow::on_action(Action::Desktop),
             }
         });

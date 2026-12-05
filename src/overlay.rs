@@ -7,7 +7,8 @@ use slint::{ComponentHandle, Image, PhysicalPosition, PhysicalSize, Rgba8Pixel, 
 use std::cell::RefCell;
 use std::rc::Rc;
 
-pub enum Mode { Region, Monitor, Desktop, Window }
+/// Record — выделение под запись видео: как Region, но в меню только «Весь этот экран».
+pub enum Mode { Region, Monitor, Desktop, Window, Record }
 
 pub enum Outcome {
     /// `rect` — (x, y, w, h) в пикселях `shot`.
@@ -112,7 +113,7 @@ fn open_with(mode: Mode, settings: &Settings, done: Done) {
     // активное окно запоминаем до того, как оверлей сам станет активным
     let fg = capture::foreground_window_rect();
     let grabbed = match mode {
-        Mode::Region | Mode::Monitor => { let m = capture::monitor_under_cursor(); capture::grab_monitor(&m, cursor).map(|s| (s, Some(m))) }
+        Mode::Region | Mode::Monitor | Mode::Record => { let m = capture::monitor_under_cursor(); capture::grab_monitor(&m, cursor).map(|s| (s, Some(m))) }
         Mode::Desktop | Mode::Window => capture::grab_all(cursor).map(|s| (s, None)),
     };
     let (shot, mon) = match grabbed {
@@ -128,13 +129,13 @@ fn open_with(mode: Mode, settings: &Settings, done: Done) {
                 None => finish(&done, Outcome::Cancelled),
             };
         }
-        Mode::Region | Mode::Desktop => {}
+        Mode::Region | Mode::Desktop | Mode::Record => {}
     }
 
 
     let ui = prepare(&shot);
-
-    if settings.remember_area {
+    ui.set_record_mode(matches!(mode, Mode::Record));
+    if settings.remember_area && !matches!(mode, Mode::Record) {
         let dev = mon.as_ref().map(|m| m.device.as_str()).unwrap_or("*");
         if let Some(a) = settings.last_area.as_ref().filter(|a| a.monitor == dev).and_then(|a| a.clamp_to(w, h)) {
             ui.set_sel(PxRect { x: a.x, y: a.y, w: a.w as i32, h: a.h as i32 });

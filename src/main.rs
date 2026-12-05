@@ -9,6 +9,8 @@ mod actions;
 mod editor_ui;
 mod flow;
 mod settings_ui;
+mod record_ui;
+mod layered;
 use tray::TrayCmd;
 use rustshooter::hotkeys::Action;
 use rustshooter::settings::TrayClick;
@@ -46,10 +48,11 @@ fn main() {
     tray::install(move |cmd| { match cmd {
         TrayCmd::Settings | TrayCmd::About => show_settings(),
         TrayCmd::Screenshot => flow::on_action(Action::Region),
+        TrayCmd::Video => flow::on_action(Action::Record),
         TrayCmd::Click => match flow::settings().tray_click {
             TrayClick::ShowPanel => settings_ui::show_pick_panel(),
             TrayClick::Region => flow::on_action(Action::Region),
-            TrayClick::Video => tray::toast("RustShooter", "Запись видео будет в следующей версии"),
+            TrayClick::Video => flow::on_action(Action::Record),
         },
         TrayCmd::ToggleSilent => {
             flow::update(|s| s.silent = !s.silent);
