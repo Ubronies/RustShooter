@@ -222,19 +222,11 @@ mod tests {
         assert_eq!(to_local(Rect { left: 10, top: 0, right: 20, bottom: 10 }, &s), None);
     }
 
-    /// Без окна Windows: софтверное окно Slint, события мыши шлём сами.
-    struct TestPlatform;
-    impl slint::platform::Platform for TestPlatform {
-        fn create_window_adapter(&self) -> Result<std::rc::Rc<dyn slint::platform::WindowAdapter>, slint::PlatformError> {
-            Ok(slint::platform::software_renderer::MinimalSoftwareWindow::new(Default::default()))
-        }
-    }
-
     #[test]
     fn handle_drag_follows_every_move() {
         use slint::platform::{PointerEventButton, WindowEvent};
         use slint::LogicalPosition;
-        let _ = slint::platform::set_platform(Box::new(TestPlatform));
+        crate::test_ui::init();
         let ui = Overlay::new().unwrap();
         ui.window().set_size(slint::PhysicalSize::new(400, 300));
         ui.set_shot(slint::Image::from_rgba8(slint::SharedPixelBuffer::new(400, 300)));

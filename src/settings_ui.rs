@@ -302,6 +302,9 @@ pub fn setup(w: &SettingsWindow) -> impl Fn() + 'static {
         let _ = w.show();
         w.set_mica(window_chrome(w.window(), dark));
         let _ = w.window().set_minimized(false);
+        // уже открытое окно show() не поднимает — повторный запуск или трей должны вынести его вперёд
+        // SAFETY: своё окно; право на передний план даёт трей или второй экземпляр (AllowSetForegroundWindow)
+        unsafe { windows_sys::Win32::UI::WindowsAndMessaging::SetForegroundWindow(overlay::hwnd_of(w.window()) as _) };
     }
 }
 
@@ -373,6 +376,23 @@ mod tests {
         assert_eq!(panel_pos((20, 1060), (300, 80), mon), (0, 968));
         // панель задач сверху — под экраном не уходит вверх
         assert_eq!(panel_pos((1800, 10), (300, 80), mon), (1500, 0));
+    }
+
+    #[test]
+    fn long_page_scrolls_with_wheel() {
+        use slint::platform::WindowEvent;
+        crate::test_ui::init();
+        let w = SettingsWindow::new().unwrap();
+        w.window().set_size(slint::PhysicalSize::new(900, 640));
+        // как вживую: окно открылось на «Общих», потом переход на длинную страницу «Видео»
+        w.show().unwrap();
+        crate::test_ui::render(900, 640);
+        w.set_page(3);
+        // наведение — до первого снимка: подсветка под мышью не должна сойти за прокрутку
+        w.window().dispatch_event(WindowEvent::PointerMoved { position: slint::LogicalPosition::new(500.0, 300.0) });
+        let before = crate::test_ui::render(900, 640);
+        w.window().dispatch_event(WindowEvent::PointerScrolled { position: slint::LogicalPosition::new(500.0, 300.0), delta_x: 0.0, delta_y: -200.0 });
+        assert!(crate::test_ui::render(900, 640) != before, "страница не прокрутилась");
     }
 
     #[test]
