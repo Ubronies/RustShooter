@@ -1,0 +1,134 @@
+//! Действия боковой панели редактора: сохранить как, печать, распознать текст, закрепить.
+use crate::Pin;
+use image::RgbaImage;
+use rustshooter::output;
+use rustshooter::settings::{ImageFormat, Settings};
+use slint::{ComponentHandle, Image, PhysicalPosition, PhysicalSize, Rgba8Pixel, SharedPixelBuffer};
+use std::cell::RefCell;
+use std::path::PathBuf;
+
+fn wide(s: &str) -> Vec<u16> { s.encode_utf16().chain([0]).collect() }
+
+/// Формат по расширению файла; без расширения — по выбранному в диалоге фильтру (1-based).
+fn format_for(p: &std::path::Path, filter: u32) -> ImageFormat {
+    match p.extension().map(|e| e.to_string_lossy().to_lowercase()).as_deref() {
+        Some("jpg" | "jpeg") => ImageFormat::Jpeg,
+        Some("webp") => ImageFormat::Webp,
+        Some("png") => ImageFormat::Png,
+        _ => [ImageFormat::Png, ImageFormat::Jpeg, ImageFormat::Webp][(filter.max(1) as usize - 1).min(2)],
+    }
+}
+
+/// Системный диалог «Сохранить как»; `owner` — окно, над которым он встанет. `Ok(None)` — пользователь передумал.
+pub fn save_as_dialog(owner: isize, img: &RgbaImage, s: &Settings, title: &str) -> Result<Option<PathBuf>, String> {
+    use windows_sys::Win32::UI::Controls::Dialogs::*;
+    let ctx = rustshooter::filename::NameCtx { now: chrono::Local::now().naive_local(), counter: 1, window_title: title };
+    let mut file = wide(&rustshooter::filename::render(&s.shot_name, &ctx));
+    file.resize(1024, 0);
+    let filter: Vec<u16> = "PNG (*.png)\0*.png\0JPEG (*.jpg)\0*.jpg;*.jpeg\0WebP (*.webp)\0*.webp\0\0".encode_utf16().collect();
+    let dir = wide(&s.shots_dir.to_string_lossy());
+    let def_ext = wide(output::ext(s.format));
+    let mut ofn: OPENFILENAMEW = unsafe { std::mem::zeroed() };
+    ofn.lStructSize = std::mem::size_of::<OPENFILENAMEW>() as u32;
+    ofn.hwndOwner = owner as _;
+    ofn.lpstrFilter = filter.as_ptr();
+    ofn.nFilterIndex = match s.format { ImageFormat::Png => 1, ImageFormat::Jpeg => 2, ImageFormat::Webp => 3 };
+    ofn.lpstrFile = file.as_mut_ptr();
+    ofn.nMaxFile = file.len() as u32;
+    ofn.lpstrInitialDir = dir.as_ptr();
+    ofn.lpstrDefExt = def_ext.as_ptr();
+    ofn.Flags = OFN_OVERWRITEPROMPT | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR;
+    let _ = std::fs::create_dir_all(&s.shots_dir);
+    // SAFETY: все буферы живут до конца вызова, размеры указаны
+    if unsafe { GetSaveFileNameW(&mut ofn) } == 0 { return Ok(None); }
+    let n = file.iter().position(|&c| c == 0).unwrap_or(file.len());
+    let path = PathBuf::from(String::from_utf16_lossy(&file[..n]));
+    let bytes = output::encode(img, format_for(&path, ofn.nFilterIndex), s.jpeg_quality)?;
+    std::fs::write(&path, bytes).map_err(|e| format!("{}: {e}", path.display()))?;
+    Ok(Some(path))
+}
+
+/// PNG во временную папку и системная команда «Печать» для него.
+pub fn print(img: &RgbaImage) -> Result<(), String> {
+    let p = std::env::temp_dir().join(format!("RustShooter-print-{}.png", std::process::id()));
+    std::fs::write(&p, output::encode(img, ImageFormat::Png, 90)?).map_err(|e| e.to_string())?;
+    let (verb, file) = (wide("print"), wide(&p.to_string_lossy()));
+    // SAFETY: строки с NUL
+    let r = unsafe {
+        windows_sys::Win32::UI::Shell::ShellExecuteW(std::ptr::null_mut(), verb.as_ptr(), file.as_ptr(), std::ptr::null(), std::ptr::null(), 1)
+    };
+    if r as isize <= 32 { return Err("нет программы для печати картинок".into()); }
+    Ok(())
+}
+
+/// Распознать текст встроенным распознавателем Windows (языки — из профиля пользователя). Строки — через \n.
+pub fn ocr(img: &RgbaImage) -> Result<String, String> {
+    use windows::Graphics::Imaging::{BitmapPixelFormat, SoftwareBitmap};
+    use windows::Media::Ocr::OcrEngine;
+    use windows::Security::Cryptography::CryptographicBuffer;
+    let e = |e: windows::core::Error| e.message().to_string();
+    let engine = OcrEngine::TryCreateFromUserProfileLanguages().map_err(|_| "в Windows не установлен язык распознавания".to_string())?;
+    let max = OcrEngine::MaxImageDimension().map_err(e)?;
+    // мелкий шрифт распознаётся лучше увеличенным; огромные кадры уменьшаем до предела движка
+    let k = if img.width().max(img.height()) < 800 { 2.0 } else { 1.0f32 }.min(max as f32 / img.width().max(img.height()) as f32);
+    let img = if k != 1.0 {
+        image::imageops::resize(img, (img.width() as f32 * k) as u32, (img.height() as f32 * k) as u32, image::imageops::FilterType::CatmullRom)
+    } else { img.clone() };
+    let bgra: Vec<u8> = img.as_raw().chunks_exact(4).flat_map(|p| [p[2], p[1], p[0], 255]).collect();
+    let buf = CryptographicBuffer::CreateFromByteArray(&bgra).map_err(e)?;
+    let bmp = SoftwareBitmap::CreateCopyFromBuffer(&buf, BitmapPixelFormat::Bgra8, img.width() as i32, img.height() as i32).map_err(e)?;
+    let res = engine.RecognizeAsync(&bmp).map_err(e)?.join().map_err(e)?;
+    let lines = res.Lines().map_err(e)?;
+    let mut out = Vec::new();
+    for i in 0..lines.Size().map_err(e)? { out.push(lines.GetAt(i).and_then(|l| l.Text()).map_err(e)?.to_string()); }
+    Ok(out.join("\n"))
+}
+
+thread_local! {
+    static PINS: RefCell<Vec<Pin>> = const { RefCell::new(Vec::new()) };
+}
+
+/// Окно с картинкой поверх всех, на месте выделения (`at` — экранные пиксели).
+pub fn pin(img: RgbaImage, at: (i32, i32)) {
+    let (w, h) = img.dimensions();
+    crate::overlay::place_next(at.0, at.1, w, h);
+    let Ok(p) = Pin::new() else { return };
+    p.set_img(Image::from_rgba8(SharedPixelBuffer::<Rgba8Pixel>::clone_from_slice(img.as_raw(), w, h)));
+    let scale = std::rc::Rc::new(std::cell::Cell::new(1.0f32));
+    let weak = p.as_weak();
+    p.on_drag(move |dx, dy| {
+        let Some(p) = weak.upgrade() else { return };
+        let k = p.window().scale_factor();
+        let pos = p.window().position();
+        p.window().set_position(PhysicalPosition::new(pos.x + (dx * k) as i32, pos.y + (dy * k) as i32));
+    });
+    let weak = p.as_weak();
+    p.on_zoom(move |f| {
+        let Some(p) = weak.upgrade() else { return };
+        scale.set((scale.get() * f).clamp(0.1, 8.0));
+        p.window().set_size(PhysicalSize::new(((w as f32 * scale.get()) as u32).max(16), ((h as f32 * scale.get()) as u32).max(16)));
+    });
+    let weak = p.as_weak();
+    p.on_dismiss(move || {
+        let Some(p) = weak.upgrade() else { return };
+        let _ = p.hide();
+        // окно убираем из списка позже: сейчас мы внутри его же обработчика
+        slint::Timer::single_shot(std::time::Duration::ZERO, move || PINS.with(|v| v.borrow_mut().retain(|x| x.window().is_visible())));
+    });
+    let _ = p.show();
+    PINS.with(|v| v.borrow_mut().push(p));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::Path;
+
+    #[test]
+    fn format_from_extension_then_filter() {
+        assert_eq!(format_for(Path::new("a.JPG"), 1), ImageFormat::Jpeg);
+        assert_eq!(format_for(Path::new("a.webp"), 1), ImageFormat::Webp);
+        assert_eq!(format_for(Path::new("a"), 2), ImageFormat::Jpeg);
+        assert_eq!(format_for(Path::new("a.txt"), 0), ImageFormat::Png);
+    }
+}

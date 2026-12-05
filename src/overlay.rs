@@ -124,16 +124,7 @@ fn open_with(mode: Mode, settings: &Settings, done: Done) {
     }
 
 
-    let (ox, oy) = shot.origin;
-    // на 1 px выше монитора: окно ровно во весь экран драйвер (NVIDIA/OpenGL) считает полноэкранной игрой —
-    // монитор мигает и выключается HDR
-    let wh = h + 1;
-    let ui = window();
-    ui.set_done(false);
-    ui.set_has_sel(false);
-    ui.set_sel(PxRect { x: 0, y: 0, w: 0, h: 0 });
-    let buf = SharedPixelBuffer::<Rgba8Pixel>::clone_from_slice(shot.image.as_raw(), w, h);
-    ui.set_shot(Image::from_rgba8(buf));
+    let ui = prepare(&shot);
 
     if settings.remember_area {
         let dev = mon.as_ref().map(|m| m.device.as_str()).unwrap_or("*");
@@ -174,12 +165,35 @@ fn open_with(mode: Mode, settings: &Settings, done: Done) {
         });
     }
 
-    // окно ровно на прямоугольник кадра, ставим, пока оно спрятано
-    ui.window().set_position(PhysicalPosition::new(ox, oy));
-    ui.window().set_size(PhysicalSize::new(w, wh));
-    if let Err(e) = ui.show() { crate::tray::toast("RustShooter", &format!("Оверлей не открылся: {e}")); }
-    no_transitions(&ui); // на случай, если оверлей открыли раньше, чем сработал таймер из window()
+    reveal(&ui);
 }
+
+/// Окно оверлея с кадром, сброшенное в начальное состояние и поставленное на место кадра (пока спрятано).
+pub fn prepare(shot: &Shot) -> Overlay {
+    let (w, h) = (shot.image.width(), shot.image.height());
+    let ui = window();
+    ui.set_done(false);
+    ui.set_has_sel(false);
+    ui.set_editing(false);
+    ui.set_locked(false);
+    ui.set_sel(PxRect { x: 0, y: 0, w: 0, h: 0 });
+    let buf = SharedPixelBuffer::<Rgba8Pixel>::clone_from_slice(shot.image.as_raw(), w, h);
+    ui.set_shot(Image::from_rgba8(buf));
+    // окно ровно на прямоугольник кадра; на 1 px выше монитора: окно ровно во весь экран драйвер
+    // (NVIDIA/OpenGL) считает полноэкранной игрой — монитор мигает и выключается HDR
+    ui.window().set_position(PhysicalPosition::new(shot.origin.0, shot.origin.1));
+    ui.window().set_size(PhysicalSize::new(w, h + 1));
+    ui
+}
+
+/// Показать подготовленный оверлей без анимации.
+pub fn reveal(ui: &Overlay) {
+    if let Err(e) = ui.show() { crate::tray::toast("RustShooter", &format!("Оверлей не открылся: {e}")); }
+    no_transitions(ui); // на случай, если оверлей открыли раньше, чем сработал таймер из window()
+}
+
+/// Следующее создаваемое окно (закреплённый снимок) родится здесь и такого размера.
+pub fn place_next(x: i32, y: i32, w: u32, h: u32) { PLACE.with(|p| p.set(Some((x, y, w, h)))); }
 
 #[cfg(test)]
 mod tests {
