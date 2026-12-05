@@ -120,9 +120,6 @@ fn open_with(mode: Mode, settings: &Settings, done: Done) {
         Mode::Region | Mode::Desktop => {}
     }
 
-    let windows: Vec<(PxRect, String)> = capture::window_rects_at_z().into_iter()
-        .filter_map(|(r, t)| to_local(r, &shot).map(|(x, y, w, h)| (PxRect { x: x as i32, y: y as i32, w: w as i32, h: h as i32 }, t)))
-        .collect();
 
     let (ox, oy) = shot.origin;
     // на 1 px выше монитора: окно ровно во весь экран драйвер (NVIDIA/OpenGL) считает полноэкранной игрой —
@@ -143,26 +140,12 @@ fn open_with(mode: Mode, settings: &Settings, done: Done) {
         }
     }
 
-    let wins = Rc::new(windows);
-    let ws = wins.clone();
-    ui.on_window_at(move |x, y| {
-        ws.iter().find(|(r, _)| x >= r.x && y >= r.y && x < r.x + r.w && y < r.y + r.h)
-            .map(|(r, _)| r.clone()).unwrap_or(PxRect { x: 0, y: 0, w: 0, h: 0 })
-    });
-    let img = Rc::new(shot.image.clone());
-    ui.on_color_at(move |x, y| {
-        let p = img.get_pixel(x.max(0) as u32 % img.width(), y.max(0) as u32 % img.height());
-        format!("#{:02X}{:02X}{:02X}", p[0], p[1], p[2]).into()
-    });
-
     let shot = Rc::new(RefCell::new(Some(shot)));
     {
-        let (done, shot, wins) = (done.clone(), shot.clone(), wins.clone());
+        let (done, shot) = (done.clone(), shot.clone());
         ui.on_finished(move |r| {
             let Some(s) = shot.borrow_mut().take() else { return };
-            // заголовок — у окна, которое совпало с выделением (клик по окну), иначе пусто
-            let title = wins.iter().find(|(w, _)| *w == r).map(|(_, t)| t.clone()).unwrap_or_default();
-            finish(&done, Outcome::Selected { shot: s, rect: (r.x as u32, r.y as u32, r.w as u32, r.h as u32), title });
+            finish(&done, Outcome::Selected { shot: s, rect: (r.x as u32, r.y as u32, r.w as u32, r.h as u32), title: String::new() });
         });
     }
     {
