@@ -72,6 +72,9 @@ fn window() -> Overlay {
 /// Создать окно оверлея заранее, при запуске программы.
 pub fn prewarm() { let _ = window(); }
 
+/// Оверлей сейчас на экране.
+pub fn is_open() -> bool { WIN.with(|w| w.borrow().as_ref().is_some_and(|w| w.window().is_visible())) }
+
 /// Закрыть оверлей. Окно не уничтожаем, а прячем; кадр стираем, чтобы при следующем показе
 /// не мелькнул старый снимок.
 pub fn close() {

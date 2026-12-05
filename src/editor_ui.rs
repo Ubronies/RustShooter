@@ -93,10 +93,9 @@ fn hwnd(ui: &Overlay) -> isize {
 /// Запомнить инструмент, толщину и цвет и закрыть оверлей.
 fn finish(ui: &Overlay) {
     let (tool, thickness, color) = (TOOLS[ui.get_tool().clamp(0, 8) as usize], ui.get_thickness().clamp(1, 20) as u8, rgb(ui.get_ink()));
-    let mut s = Settings::load();
+    let s = crate::flow::settings();
     if (s.last_tool, s.thickness, s.color) != (tool, thickness, color) {
-        (s.last_tool, s.thickness, s.color) = (tool, thickness, color);
-        let _ = s.save();
+        crate::flow::update(|s| (s.last_tool, s.thickness, s.color) = (tool, thickness, color));
     }
     overlay::close();
 }
