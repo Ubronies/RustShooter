@@ -3700,8 +3700,8 @@ dependencies = [
 ]
 
 [[package]]
-name = "rustshooter"
-version = "0.2.0"
+name = "rustshoter"
+version = "0.3.0"
 dependencies = [
  "ab_glyph",
  "arboard",

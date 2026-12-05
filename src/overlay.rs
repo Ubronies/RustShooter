@@ -1,8 +1,8 @@
 //! Оверлей выделения поверх замороженного кадра. Region — только монитор под курсором,
 //! остальные мониторы живут своей жизнью; Desktop — одно окно на все мониторы.
 use crate::{Overlay, PxRect};
-use rustshooter::capture::{self, Rect, Shot};
-use rustshooter::settings::Settings;
+use rustshoter::capture::{self, Rect, Shot};
+use rustshoter::settings::Settings;
 use slint::{ComponentHandle, Image, PhysicalPosition, PhysicalSize, Rgba8Pixel, SharedPixelBuffer};
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -119,7 +119,7 @@ fn open_with(mode: Mode, settings: &Settings, done: Done) {
     };
     let (shot, mon) = match grabbed {
         Ok(v) => v,
-        Err(e) => { crate::tray::toast("RustShooter", &format!("Не удалось снять экран: {e}")); return finish(&done, Outcome::Cancelled); }
+        Err(e) => { crate::tray::toast("RustShoter", &format!("Не удалось снять экран: {e}")); return finish(&done, Outcome::Cancelled); }
     };
     let (w, h) = (shot.image.width(), shot.image.height());
     match mode {
@@ -202,7 +202,7 @@ pub fn prepare(shot: &Shot) -> Overlay {
 
 /// Показать подготовленный оверлей без анимации.
 pub fn reveal(ui: &Overlay) {
-    if let Err(e) = ui.show() { crate::tray::toast("RustShooter", &format!("Оверлей не открылся: {e}")); }
+    if let Err(e) = ui.show() { crate::tray::toast("RustShoter", &format!("Оверлей не открылся: {e}")); }
     no_transitions(ui); // на случай, если оверлей открыли раньше, чем сработал таймер из window()
 }
 

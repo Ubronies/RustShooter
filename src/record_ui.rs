@@ -1,10 +1,10 @@
 //! Запись видео: выделение → панель управления и рамка → движок → файл.
 use crate::{flow, layered::Layered, overlay, tray, RecordPanel, Theme};
-use rustshooter::capture::{self, MonitorInfo, Rect};
-use rustshooter::hotkeys::Action;
-use rustshooter::record::engine::Recording;
-use rustshooter::record::state::{next, Effect, RecState};
-use rustshooter::settings::Settings;
+use rustshoter::capture::{self, MonitorInfo, Rect};
+use rustshoter::hotkeys::Action;
+use rustshoter::record::engine::Recording;
+use rustshoter::record::state::{next, Effect, RecState};
+use rustshoter::settings::Settings;
 use slint::{ComponentHandle, PhysicalPosition};
 use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
@@ -115,7 +115,7 @@ fn open_session(mon: MonitorInfo, area: (u32, u32, u32, u32)) {
     };
     let (x, y) = panel_pos(ar, size, mon.rect);
     overlay::place_next(x, y, size.0 as u32, size.1 as u32);
-    let Ok(panel) = RecordPanel::new() else { return tray::toast("RustShooter", "Панель записи не открылась") };
+    let Ok(panel) = RecordPanel::new() else { return tray::toast("RustShoter", "Панель записи не открылась") };
     panel.global::<Theme>().set_dark(crate::settings_ui::system_dark());
     panel.set_has_mic(s.mic.is_some());
     panel.on_begin(start_recording);
@@ -153,8 +153,8 @@ fn open_session(mon: MonitorInfo, area: (u32, u32, u32, u32)) {
 fn video_path(s: &Settings) -> PathBuf {
     let counter = std::fs::read_dir(&s.video_dir).map(|d| d.flatten()
         .filter(|f| f.path().extension().is_some_and(|x| x.eq_ignore_ascii_case("mp4"))).count() as u32 + 1).unwrap_or(1);
-    let ctx = rustshooter::filename::NameCtx { now: chrono::Local::now().naive_local(), counter, window_title: "" };
-    rustshooter::filename::unique_path(&s.video_dir, &rustshooter::filename::render(&s.video_name, &ctx), "mp4")
+    let ctx = rustshoter::filename::NameCtx { now: chrono::Local::now().naive_local(), counter, window_title: "" };
+    rustshoter::filename::unique_path(&s.video_dir, &rustshoter::filename::render(&s.video_name, &ctx), "mp4")
 }
 
 fn fmt_time(d: Duration) -> String {
@@ -187,7 +187,7 @@ fn start_recording() {
     });
     if let Some(Err(e)) = started {
         S.with(|c| c.borrow_mut().take());
-        tray::toast("RustShooter", &format!("Запись не началась: {e}"));
+        tray::toast("RustShoter", &format!("Запись не началась: {e}"));
     }
 }
 
@@ -230,7 +230,7 @@ fn stop() {
 Запись прервалась: {e}"), None => name };
                 tray::toast_file("Видео сохранено", &text, p.clone());
             }
-            Err(e) => tray::toast("RustShooter", &format!("Видео не сохранилось: {e}")),
+            Err(e) => tray::toast("RustShoter", &format!("Видео не сохранилось: {e}")),
         });
     });
 }

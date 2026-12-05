@@ -1,13 +1,13 @@
 //! Действия боковой панели редактора: сохранить как, печать, распознать текст, закрепить.
 use crate::Pin;
 use image::RgbaImage;
-use rustshooter::output;
-use rustshooter::settings::{ImageFormat, Settings};
+use rustshoter::output;
+use rustshoter::settings::{ImageFormat, Settings};
 use slint::{ComponentHandle, Image, PhysicalPosition, PhysicalSize, Rgba8Pixel, SharedPixelBuffer};
 use std::cell::RefCell;
 use std::path::PathBuf;
 
-use rustshooter::winsys::wide;
+use rustshoter::winsys::wide;
 
 /// Формат по расширению файла; без расширения — по выбранному в диалоге фильтру (1-based).
 fn format_for(p: &std::path::Path, filter: u32) -> ImageFormat {
@@ -67,8 +67,8 @@ unsafe extern "system" fn center_dialog(code: i32, w: usize, l: isize) -> isize 
 /// Системный диалог «Сохранить как»; `owner` — окно, над которым он встанет. `Ok(None)` — пользователь передумал.
 pub fn save_as_dialog(owner: isize, img: &RgbaImage, s: &Settings, title: &str) -> Result<Option<PathBuf>, String> {
     use windows_sys::Win32::UI::Controls::Dialogs::*;
-    let ctx = rustshooter::filename::NameCtx { now: chrono::Local::now().naive_local(), counter: 1, window_title: title };
-    let mut file = wide(&rustshooter::filename::render(&s.shot_name, &ctx));
+    let ctx = rustshoter::filename::NameCtx { now: chrono::Local::now().naive_local(), counter: 1, window_title: title };
+    let mut file = wide(&rustshoter::filename::render(&s.shot_name, &ctx));
     file.resize(1024, 0);
     let filter: Vec<u16> = "PNG (*.png)\0*.png\0JPEG (*.jpg)\0*.jpg;*.jpeg\0WebP (*.webp)\0*.webp\0\0".encode_utf16().collect();
     let dir = wide(&s.shots_dir.to_string_lossy());
@@ -105,7 +105,7 @@ pub fn save_as_dialog(owner: isize, img: &RgbaImage, s: &Settings, title: &str) 
 
 /// PNG во временную папку и системная команда «Печать» для него.
 pub fn print(img: &RgbaImage) -> Result<(), String> {
-    let p = std::env::temp_dir().join(format!("RustShooter-print-{}.png", std::process::id()));
+    let p = std::env::temp_dir().join(format!("RustShoter-print-{}.png", std::process::id()));
     std::fs::write(&p, output::encode(img, ImageFormat::Png, 90)?).map_err(|e| e.to_string())?;
     if !shell("print", &p.to_string_lossy()) { return Err("нет программы для печати картинок".into()); }
     Ok(())
@@ -123,7 +123,7 @@ fn shell(verb: &str, target: &str) -> bool {
 
 /// Открыть ссылку в браузере или папку в Проводнике.
 pub fn open(target: &str) {
-    if !shell("open", target) { crate::tray::toast("RustShooter", &format!("Не открылось: {target}")); }
+    if !shell("open", target) { crate::tray::toast("RustShoter", &format!("Не открылось: {target}")); }
 }
 
 /// Распознать текст встроенным распознавателем Windows (языки — из профиля пользователя). Строки — через \n.
@@ -224,7 +224,7 @@ mod tests {
 
     #[test]
     fn ocr_reads_text_from_background_thread() {
-        use rustshooter::editor::{Doc, Pt, Shape};
+        use rustshoter::editor::{Doc, Pt, Shape};
         let mut d = Doc::new(image::RgbaImage::from_pixel(400, 80, image::Rgba([255, 255, 255, 255])));
         d.push(Shape::Text { at: Pt { x: 10.0, y: 10.0 }, text: "Hello world".into(), size: 32.0, color: 0 });
         let img = d.render();
@@ -234,11 +234,11 @@ mod tests {
     /// Тёмная тема и мелкий шрифт на широком кадре — как Блокнот на 1440p.
     #[test]
     fn ocr_reads_small_light_text_on_dark() {
-        use rustshooter::editor::{Doc, Pt, Shape};
+        use rustshoter::editor::{Doc, Pt, Shape};
         let mut d = Doc::new(image::RgbaImage::from_pixel(900, 120, image::Rgba([40, 40, 40, 255])));
-        d.push(Shape::Text { at: Pt { x: 8.0, y: 10.0 }, text: "Hello world RustShooter 12345".into(), size: 13.0, color: 0xD0D0D0 });
+        d.push(Shape::Text { at: Pt { x: 8.0, y: 10.0 }, text: "Hello world RustShoter 12345".into(), size: 13.0, color: 0xD0D0D0 });
         let img = d.render();
         let t = std::thread::spawn(move || ocr(&img)).join().unwrap().unwrap();
-        assert!(t.contains("Hello world RustShooter 12345"), "{t:?}");
+        assert!(t.contains("Hello world RustShoter 12345"), "{t:?}");
     }
 }

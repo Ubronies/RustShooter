@@ -1,10 +1,10 @@
 [package]
-name = "rustshooter"
-version = "0.2.0"
+name = "rustshoter"
+version = "0.3.0"
 edition = "2024"
 description = "Скриншотер и запись экрана для Windows"
 license = "MIT"
-repository = "https://github.com/Ubronies/RustShooter"
+repository = "https://github.com/Ubronies/RustShoter"
 
 [dependencies]
 ab_glyph = "0.2.32"

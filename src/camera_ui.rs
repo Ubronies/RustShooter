@@ -1,8 +1,8 @@
 //! Круглое окно с камерой на время записи: попадает в видео, тянется мышью.
 use crate::layered::Layered;
 use image::imageops::{self, FilterType};
-use rustshooter::record::camera::Camera;
-use rustshooter::settings::CamSize;
+use rustshoter::record::camera::Camera;
+use rustshoter::settings::CamSize;
 use std::cell::RefCell;
 use tiny_skia::{FillRule, Mask, PathBuilder, Pixmap, Transform};
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
@@ -44,7 +44,7 @@ fn circle(img: image::RgbaImage, d: u32) -> Option<Pixmap> {
 /// Камера не открылась — `on_error` в потоке UI, окно убирается.
 pub fn start(id: &str, size: CamSize, scale: f32, at: (i32, i32), on_error: impl FnOnce(String) + Send + 'static) -> Result<Bubble, String> {
     let d = diameter(size, scale);
-    let win = Layered::with("RustShooter.cam", 0, proc_).ok_or("окно камеры не создалось")?;
+    let win = Layered::with("RustShoter.cam", 0, proc_).ok_or("окно камеры не создалось")?;
     let gap = (16.0 * scale) as i32;
     let start = (at.0 + gap, at.1 - gap - d as i32);
     WIN.with(|w| *w.borrow_mut() = Some(win));

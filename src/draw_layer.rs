@@ -1,6 +1,6 @@
 //! Рисование поверх записи: прозрачное окно на область, карандаш мышью. Попадает в видео.
 use crate::layered::Layered;
-use rustshooter::editor::{size_for, Tool};
+use rustshoter::editor::{size_for, Tool};
 use std::cell::RefCell;
 use std::time::{Duration, Instant};
 use tiny_skia::{LineCap, Paint, PathBuilder, Pixmap, Stroke, Transform};
@@ -114,7 +114,7 @@ unsafe extern "system" fn proc_(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRES
 
 /// Включить рисование над областью (экранные пиксели).
 pub fn show(x: i32, y: i32, w: u32, h: u32, color: u32, thickness: u8) {
-    let Some(win) = Layered::with("RustShooter.draw", 0, proc_) else { return };
+    let Some(win) = Layered::with("RustShoter.draw", 0, proc_) else { return };
     let Some(pm) = blank(w.max(1), h.max(1)) else { return };
     let mut ly = Layer { win, at: (x, y), strokes: Vec::new(), down: false, pm, color, width: size_for(Tool::Pen, thickness), shown: Instant::now() };
     ly.present();

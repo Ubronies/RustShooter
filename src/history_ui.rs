@@ -1,7 +1,7 @@
 //! Окно «История»: последние снимки. Клик — снова в буфер, двойной клик — в редактор поверх текущего экрана.
 use crate::{editor_ui, flow, overlay, settings_ui, HistoryWindow, Theme};
 use image::RgbaImage;
-use rustshooter::{capture, history, output};
+use rustshoter::{capture, history, output};
 use slint::{ComponentHandle, Image, ModelRc, Rgba8Pixel, SharedPixelBuffer, VecModel};
 use std::cell::RefCell;
 use std::path::PathBuf;

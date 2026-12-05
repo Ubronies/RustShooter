@@ -41,9 +41,11 @@ fn check(r: u32) -> io::Result<()> {
 
 /// Автозапуск через HKCU\...\Run; путь — к текущему exe, в кавычках.
 pub fn set_autostart(on: bool) -> io::Result<()> {
-    let (key, name) = (wide(RUN), wide("RustShooter"));
+    let (key, name) = (wide(RUN), wide("RustShoter"));
     // SAFETY: строки с NUL живут до конца вызова
     unsafe {
+        // запись старой версии (до переименования) указывает на старый exe
+        RegDeleteKeyValueW(HKEY_CURRENT_USER, key.as_ptr(), wide(crate::settings::OLD_NAME).as_ptr());
         if !on {
             let r = RegDeleteKeyValueW(HKEY_CURRENT_USER, key.as_ptr(), name.as_ptr());
             return if r == 2 /* ERROR_FILE_NOT_FOUND */ { Ok(()) } else { check(r) };

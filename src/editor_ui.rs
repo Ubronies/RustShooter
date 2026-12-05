@@ -1,10 +1,10 @@
 //! Редактор поверх оверлея: пометки на выделенном кропе, итог — в буфер/файл/печать/OCR/закрепить.
 use crate::{overlay, tray, Overlay, PxRect};
 use image::RgbaImage;
-use rustshooter::capture::Shot;
-use rustshooter::editor::{size_for, Doc, Pt, Shape, Tool};
-use rustshooter::output;
-use rustshooter::settings::Settings;
+use rustshoter::capture::Shot;
+use rustshoter::editor::{size_for, Doc, Pt, Shape, Tool};
+use rustshoter::output;
+use rustshoter::settings::Settings;
 use slint::{ComponentHandle, Image, Rgba8Pixel, SharedPixelBuffer};
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -100,7 +100,7 @@ pub fn start(shot: Shot, rect: (u32, u32, u32, u32), title: String, settings: &S
     let r = PxRect { x: rect.0 as i32, y: rect.1 as i32, w: rect.2 as i32, h: rect.3 as i32 };
     let base = crop(&shot, &r);
     if !settings.always_editor {
-        if let Err(e) = output::deliver(&base, settings, &title) { tray::toast("RustShooter", &format!("Не сохранилось: {e}")); }
+        if let Err(e) = output::deliver(&base, settings, &title) { tray::toast("RustShoter", &format!("Не сохранилось: {e}")); }
         crate::history_ui::remember(&base);
         return overlay::close();
     }
@@ -179,7 +179,7 @@ pub fn start(shot: Shot, rect: (u32, u32, u32, u32), title: String, settings: &S
         let Some(ui) = w.upgrade() else { return };
         let ed = e.borrow();
         let img = ed.doc.render();
-        let fail = |e: String| tray::toast("RustShooter", &e);
+        let fail = |e: String| tray::toast("RustShoter", &e);
         // в историю — только то, что действительно ушло пользователю
         let done = |img: &RgbaImage| { crate::history_ui::remember(img); finish(&ui); };
         match what.as_str() {
@@ -229,7 +229,7 @@ pub fn start(shot: Shot, rect: (u32, u32, u32, u32), title: String, settings: &S
                                     if let Some(ui) = w.upgrade() { if ui.get_status() == msg.as_str() { ui.set_status("".into()); } }
                                 });
                             }
-                            None => tray::toast("RustShooter", &msg),
+                            None => tray::toast("RustShoter", &msg),
                         }
                     });
                 });

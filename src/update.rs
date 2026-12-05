@@ -3,10 +3,10 @@
 use std::path::{Path, PathBuf};
 
 /// Репозиторий программы на GitHub.
-pub const REPO: &str = "Ubronies/RustShooter";
-pub const PAGE: &str = "https://github.com/Ubronies/RustShooter";
+pub const REPO: &str = "Ubronies/RustShoter";
+pub const PAGE: &str = "https://github.com/Ubronies/RustShoter";
 const NOT_FOUND: &str = "GitHub ответил 404";
-pub const ISSUES: &str = "https://github.com/Ubronies/RustShooter/issues/new";
+pub const ISSUES: &str = "https://github.com/Ubronies/RustShoter/issues/new";
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Release {
@@ -51,7 +51,7 @@ pub fn https_get(url: &str) -> Result<Vec<u8>, String> {
     let rest = url.strip_prefix("https://").ok_or("только https")?;
     let (host, path) = rest.split_once('/').map_or((rest, "/".to_string()), |(h, p)| (h, format!("/{p}")));
     let w = crate::winsys::wide;
-    let (agent, host_w, path_w, get) = (w("RustShooter"), w(host), w(&path), w("GET"));
+    let (agent, host_w, path_w, get) = (w("RustShoter"), w(host), w(&path), w("GET"));
     let hdr = w("Accept: application/vnd.github+json\r\n");
     struct H(*mut core::ffi::c_void);
     // SAFETY: хэндл WinHTTP закрывается один раз
@@ -132,12 +132,12 @@ mod tests {
     #[test]
     fn release_takes_only_our_exe() {
         let j = format!(r#"{{"tag_name":"v0.2.0","assets":[
-            {{"browser_download_url":"https://evil.example/RustShooter.exe"}},
+            {{"browser_download_url":"https://evil.example/RustShoter.exe"}},
             {{"browser_download_url":"https://github.com/{REPO}/releases/download/v0.2.0/notes.txt"}},
-            {{"browser_download_url":"https://github.com/{REPO}/releases/download/v0.2.0/RustShooter.exe"}}]}}"#);
+            {{"browser_download_url":"https://github.com/{REPO}/releases/download/v0.2.0/RustShoter.exe"}}]}}"#);
         let r = parse_release(&j).unwrap();
         assert_eq!(r.version, "0.2.0");
-        assert_eq!(r.exe_url.as_deref(), Some(format!("https://github.com/{REPO}/releases/download/v0.2.0/RustShooter.exe").as_str()));
+        assert_eq!(r.exe_url.as_deref(), Some(format!("https://github.com/{REPO}/releases/download/v0.2.0/RustShoter.exe").as_str()));
         assert_eq!(parse_release(r#"{"tag_name":"v0.3.0","assets":[]}"#).unwrap().exe_url, None);
         assert_eq!(parse_release("not json"), None);
     }
@@ -145,7 +145,7 @@ mod tests {
     #[test]
     fn swap_replaces_exe_and_keeps_old() {
         let d = tempfile::tempdir().unwrap();
-        let exe = d.path().join("RustShooter.exe");
+        let exe = d.path().join("RustShoter.exe");
         std::fs::write(&exe, b"MZold").unwrap();
         let mut new = b"MZ".to_vec();
         new.resize(70 * 1024, 7);

@@ -14,7 +14,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::*;
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum TrayCmd { Click, Screenshot, Video, History, ToggleSilent, Settings, About, CheckUpdates, Install, Quit }
 
-const CLASS: &str = "RustShooter.tray";
+const CLASS: &str = "RustShoter.tray";
 const WM_TRAY: u32 = WM_APP + 1;
 /// Второй экземпляр просит первый открыть настройки.
 const WM_SHOW: u32 = WM_APP + 2;
@@ -30,7 +30,7 @@ thread_local! {
 }
 static MUTEX: AtomicPtr<core::ffi::c_void> = AtomicPtr::new(null_mut());
 
-use rustshooter::winsys::wide;
+use rustshoter::winsys::wide;
 
 fn put(dst: &mut [u16], s: &str) {
     let n = dst.len() - 1;
@@ -46,7 +46,7 @@ fn data(h: HWND) -> NOTIFYICONDATAW {
 
 /// false — программа уже запущена: у неё открыты настройки, этому экземпляру надо выйти.
 pub fn single() -> bool {
-    let name = wide("RustShooter.single");
+    let name = wide("RustShoter.single");
     // SAFETY: имя — строка с NUL, атрибуты по умолчанию
     unsafe {
         let m = CreateMutexW(null(), 0, name.as_ptr());
@@ -121,7 +121,7 @@ unsafe fn set_icon(h: HWND, op: u32) {
     let id: usize = if light_taskbar() { 3 } else { 2 };
     // SAFETY: иконки положены в ресурсы build.rs; размер — как у значков трея
     d.hIcon = unsafe { LoadImageW(GetModuleHandleW(null()), id as _, IMAGE_ICON, GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON), 0) } as _;
-    put(&mut d.szTip, "RustShooter");
+    put(&mut d.szTip, "RustShoter");
     unsafe { Shell_NotifyIconW(op, &d) };
 }
 

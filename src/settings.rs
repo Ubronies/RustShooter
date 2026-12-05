@@ -1,4 +1,4 @@
-//! Настройки: %APPDATA%\RustShooter\settings.json. Недостающие поля — по умолчанию, битый файл уходит в .bak.
+//! Настройки: %APPDATA%\RustShoter\settings.json. Недостающие поля — по умолчанию, битый файл уходит в .bak.
 use crate::editor::Tool;
 use serde::{Deserialize, Serialize};
 use std::io;
@@ -112,7 +112,7 @@ impl Default for Settings {
             mouse_both_screenshot: false,
             mouse_both_video: false,
             also_save_file: false,
-            shots_dir: crate::winsys::known_folder_pictures().join("RustShooter"),
+            shots_dir: crate::winsys::known_folder_pictures().join("RustShoter"),
             shot_name: "Скриншот {YYYY}-{MM}-{DD} {hh}-{mm}-{ss}".into(),
             format: ImageFormat::Png,
             jpeg_quality: 90,
@@ -123,7 +123,7 @@ impl Default for Settings {
             thickness: 4,
             color: 0xE5483B,
             show_cursor: true,
-            video_dir: crate::winsys::known_folder_videos().join("RustShooter"),
+            video_dir: crate::winsys::known_folder_videos().join("RustShoter"),
             video_name: "Видео {YYYY}-{MM}-{DD} {hh}-{mm}-{ss}".into(),
             video_quality: VideoQuality::FullHd30,
             record_immediately: true,
@@ -141,7 +141,7 @@ impl Default for Settings {
 impl Settings {
     pub fn path() -> PathBuf {
         // папка от самой Windows: переменная APPDATA бывает пустой, и тогда путь стал бы относительным
-        crate::winsys::known_folder_roaming_appdata().join("RustShooter").join("settings.json")
+        crate::winsys::known_folder_roaming_appdata().join("RustShoter").join("settings.json")
     }
 
     pub fn load() -> Settings { Self::load_from(&Self::path()) }
@@ -174,6 +174,33 @@ impl Settings {
     }
 }
 
+/// Имя программы до 0.3.0.
+pub const OLD_NAME: &str = "RustShooter";
+const NAME: &str = "RustShoter";
+
+/// Переезд со старого имени: папки настроек и истории, а папки снимков и видео — если в настройках стояли
+/// они по умолчанию. `true` — настройки переехали (значит, это первый запуск после переименования).
+/// shortcut: старую установку в Programs\RustShooter не переносим (её ставили единицы); убрать переезд через пару версий.
+pub fn migrate_old_name() -> bool {
+    use crate::winsys::*;
+    migrate_in(&known_folder_roaming_appdata(), &known_folder_local_appdata(), &known_folder_pictures(), &known_folder_videos())
+}
+
+fn migrate_in(roaming: &Path, local: &Path, pictures: &Path, videos: &Path) -> bool {
+    let mv = |root: &Path| {
+        let (old, new) = (root.join(OLD_NAME), root.join(NAME));
+        old.exists() && !new.exists() && std::fs::rename(&old, &new).is_ok()
+    };
+    mv(local);
+    if !mv(roaming) { return false; }
+    let p = roaming.join(NAME).join("settings.json");
+    let mut s = Settings::load_from(&p);
+    if s.shots_dir == pictures.join(OLD_NAME) && mv(pictures) { s.shots_dir = pictures.join(NAME); }
+    if s.video_dir == videos.join(OLD_NAME) && mv(videos) { s.video_dir = videos.join(NAME); }
+    let _ = s.save_to(&p);
+    true
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -194,7 +221,7 @@ mod tests {
         assert_eq!(s.camera, None);
         assert_eq!(s.cam_size, CamSize::M);
         assert!(s.record_immediately && s.mute_warning && !s.highlight_cursor && !s.highlight_clicks);
-        assert!(s.video_dir.ends_with("RustShooter"));
+        assert!(s.video_dir.ends_with("RustShoter"));
         assert!(s.video_name.starts_with("Видео "));
     }
 
@@ -261,7 +288,7 @@ mod tests {
         assert_eq!(s.hotkeys.draw, "Ctrl+Shift+D");
         assert!(s.autostart && s.always_editor && s.show_cursor && !s.silent);
         assert_eq!(s.format, ImageFormat::Png);
-        assert!(s.shots_dir.ends_with("RustShooter"));
+        assert!(s.shots_dir.ends_with("RustShoter"));
     }
 
     #[test]
@@ -270,5 +297,28 @@ mod tests {
         let c = a.clamp_to(1920, 1080).unwrap();
         assert!(c.x as u32 + c.w <= 1920 && c.y as u32 + c.h <= 1080);
         assert!(Area { monitor: "X".into(), x: 5000, y: 0, w: 10, h: 10 }.clamp_to(1920, 1080).is_none());
+    }
+
+    #[test]
+    fn migrates_from_old_name() {
+        let d = tempfile::tempdir().unwrap();
+        let (roam, local, pics, vids) = (d.path().join("r"), d.path().join("l"), d.path().join("p"), d.path().join("v"));
+        for x in [&roam, &local, &pics, &vids] { std::fs::create_dir_all(x.join("RustShooter")).unwrap(); }
+        let mut old = Settings::default();
+        old.shots_dir = pics.join("RustShooter");
+        old.video_dir = d.path().join("custom");
+        old.thickness = 7;
+        old.save_to(&roam.join("RustShooter").join("settings.json")).unwrap();
+        std::fs::write(local.join("RustShooter").join("h.png"), b"x").unwrap();
+
+        assert!(migrate_in(&roam, &local, &pics, &vids));
+        let s = Settings::load_from(&roam.join("RustShoter").join("settings.json"));
+        assert_eq!(s.thickness, 7, "настройки переехали");
+        assert_eq!(s.shots_dir, pics.join("RustShoter"), "папка снимков по умолчанию переименована");
+        assert!(pics.join("RustShoter").exists() && !pics.join("RustShooter").exists());
+        assert_eq!(s.video_dir, d.path().join("custom"), "своя папка видео не тронута");
+        assert!(vids.join("RustShooter").exists());
+        assert!(local.join("RustShoter").join("h.png").exists(), "история переехала");
+        assert!(!migrate_in(&roam, &local, &pics, &vids), "второй раз — нечего переносить");
     }
 }

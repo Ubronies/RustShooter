@@ -1,16 +1,16 @@
 //! Окно настроек и панель у трея: значения туда-обратно, запись сочетаний, папка, тема по системе.
 use crate::{flow, overlay, tray, Cfg, PickPanel, SettingsWindow, Theme};
-use rustshooter::filename::{self, NameCtx, PRESETS};
-use rustshooter::hotkeys::{self, Action};
-use rustshooter::settings::{CamSize, Hotkeys, ImageFormat, Settings, TrayClick, VideoQuality};
-use rustshooter::winsys;
+use rustshoter::filename::{self, NameCtx, PRESETS};
+use rustshoter::hotkeys::{self, Action};
+use rustshoter::settings::{CamSize, Hotkeys, ImageFormat, Settings, TrayClick, VideoQuality};
+use rustshoter::winsys;
 use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
 use std::path::PathBuf;
 
 /// Тёмная тема приложений в Windows (Параметры → Персонализация → Цвета).
 pub fn system_dark() -> bool {
     use windows_sys::Win32::System::Registry::{RegGetValueW, HKEY_CURRENT_USER, RRF_RT_REG_DWORD};
-    let w = rustshooter::winsys::wide;
+    let w = rustshoter::winsys::wide;
     let (key, name) = (w(r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize"), w("AppsUseLightTheme"));
     let (mut light, mut size) = (1u32, 4u32);
     // SAFETY: строки с NUL, выход — DWORD на 4 байта
@@ -70,7 +70,7 @@ fn vk_of(text: &str) -> Option<u32> {
 
 fn preview(template: &str) -> String {
     let ctx = NameCtx { now: chrono::Local::now().naive_local(), counter: 1, window_title: "Блокнот" };
-    format!("{}.{}", filename::render(template, &ctx), rustshooter::output::ext(flow::settings().format))
+    format!("{}.{}", filename::render(template, &ctx), rustshoter::output::ext(flow::settings().format))
 }
 
 /// Строка списка устройства: 0 «Выключено», 1 «По умолчанию», дальше устройства.
@@ -97,7 +97,7 @@ thread_local! {
 
 /// Перечитать устройства и выставить списки по текущим настройкам.
 fn refresh_devices(cfg: &Cfg, s: &Settings) {
-    use rustshooter::record::{audio, camera};
+    use rustshoter::record::{audio, camera};
     let audio_opts = |list: &[(String, String)]| strings(["Выключено".to_string(), "По умолчанию".to_string()].into_iter().chain(list.iter().map(|d| d.1.clone())));
     let (mics, outs, cams) = (audio::devices(true), audio::devices(false), camera::devices());
     cfg.set_mic_options(audio_opts(&mics));
@@ -221,7 +221,7 @@ pub fn setup(w: &SettingsWindow) -> impl Fn() + 'static {
         flow::update(|s| read(&cfg, s));
         let now = flow::settings();
         if now.autostart != before.autostart {
-            if let Err(e) = winsys::set_autostart(now.autostart) { tray::toast("RustShooter", &format!("Автозапуск: {e}")); }
+            if let Err(e) = winsys::set_autostart(now.autostart) { tray::toast("RustShoter", &format!("Автозапуск: {e}")); }
         }
         if now.silent != before.silent { tray::set_silent(now.silent); }
         if (now.mouse_both_screenshot, now.mouse_both_video) != (before.mouse_both_screenshot, before.mouse_both_video) { apply_hotkeys(&cfg); }
@@ -263,7 +263,7 @@ pub fn setup(w: &SettingsWindow) -> impl Fn() + 'static {
         let Some(w) = ww.upgrade() else { return };
         match winsys::disable_snipping_prtscr() {
             Ok(()) => { w.global::<Cfg>().set_prtscr_relogin(true); apply_hotkeys(&w.global::<Cfg>()); }
-            Err(e) => tray::toast("RustShooter", &format!("Не получилось: {e}")),
+            Err(e) => tray::toast("RustShoter", &format!("Не получилось: {e}")),
         }
     });
     let ww = w.as_weak();
@@ -331,7 +331,7 @@ thread_local! {
 
 /// Панель «Скриншот / Видео / Все экраны» у курсора (клик по трею). Закрывается, когда теряет фокус.
 /// Над курсором (трей обычно внизу), правым краем к курсору, целиком на мониторе.
-fn panel_pos(cur: (i32, i32), size: (i32, i32), mon: rustshooter::capture::Rect) -> (i32, i32) {
+fn panel_pos(cur: (i32, i32), size: (i32, i32), mon: rustshoter::capture::Rect) -> (i32, i32) {
     let x = (cur.0 - size.0).clamp(mon.left, mon.right - size.0);
     let y = (cur.1 - size.1 - 12).clamp(mon.top, mon.bottom - size.1);
     (x, y)
@@ -359,7 +359,7 @@ pub fn show_pick_panel() {
     let mut pt = windows_sys::Win32::Foundation::POINT { x: 0, y: 0 };
     // SAFETY: выходная структура
     unsafe { windows_sys::Win32::UI::WindowsAndMessaging::GetCursorPos(&mut pt) };
-    let m = rustshooter::capture::monitor_under_cursor();
+    let m = rustshoter::capture::monitor_under_cursor();
     let (w, h) = (((3.0 * 96.0 + 2.0 * 6.0 + 16.0) * m.scale) as i32, ((72.0 + 16.0) * m.scale) as i32);
     let (x, y) = panel_pos((pt.x, pt.y), (w, h), m.rect);
     let p = PICK.with(|p| p.borrow().as_ref().map(|p| p.clone_strong())).or_else(|| {
@@ -410,7 +410,7 @@ mod tests {
 
     #[test]
     fn pick_panel_stays_on_monitor() {
-        let mon = rustshooter::capture::Rect { left: 0, top: 0, right: 1920, bottom: 1080 };
+        let mon = rustshoter::capture::Rect { left: 0, top: 0, right: 1920, bottom: 1080 };
         // обычный трей справа внизу — над курсором, правым краем к курсору
         assert_eq!(panel_pos((1800, 1060), (300, 80), mon), (1500, 968));
         // панель задач слева — не вылезает влево

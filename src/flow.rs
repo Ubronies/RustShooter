@@ -1,9 +1,9 @@
 //! Хоткей или трей → снимок → редактор или сразу результат. Здесь же живут текущие настройки программы.
 use crate::{editor_ui, overlay, tray};
-use rustshooter::capture::{self, MonitorInfo, Rect};
-use rustshooter::hotkeys::Action;
-use rustshooter::output;
-use rustshooter::settings::{Area, Settings};
+use rustshoter::capture::{self, MonitorInfo, Rect};
+use rustshoter::hotkeys::Action;
+use rustshoter::output;
+use rustshoter::settings::{Area, Settings};
 use std::cell::RefCell;
 
 thread_local! {
@@ -18,7 +18,7 @@ pub fn update(f: impl FnOnce(&mut Settings)) {
     CURRENT.with(|s| {
         let mut s = s.borrow_mut();
         f(&mut s);
-        if let Err(e) = s.save() { tray::toast("RustShooter", &format!("Настройки не сохранились: {e}")); }
+        if let Err(e) = s.save() { tray::toast("RustShoter", &format!("Настройки не сохранились: {e}")); }
     });
 }
 

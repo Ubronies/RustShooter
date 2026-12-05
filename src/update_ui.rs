@@ -1,6 +1,6 @@
 //! Проверка обновлений: на старте (если включено), из трея и кнопкой в «О программе».
 //! Сеть — в фоновом потоке; вопрос «обновить?» — системным окном, итог — в «О программе» или уведомлением.
-use rustshooter::update;
+use rustshoter::update;
 use std::cell::Cell;
 
 thread_local! { static BUSY: Cell<bool> = const { Cell::new(false) }; }
@@ -10,13 +10,13 @@ const CURRENT: &str = env!("CARGO_PKG_VERSION");
 /// Сообщить итог: строкой в «О программе»; если окно настроек закрыто и проверку просили руками — уведомлением.
 fn report(text: &str, manual: bool) {
     let visible = crate::settings_ui::set_update_status(text, BUSY.with(Cell::get));
-    if manual && !visible { crate::tray::toast("RustShooter", text); }
+    if manual && !visible { crate::tray::toast("RustShoter", text); }
 }
 
 fn ask(text: &str) -> bool {
     use windows_sys::Win32::UI::WindowsAndMessaging::*;
-    let w = rustshooter::winsys::wide;
-    let (t, c) = (w(text), w("RustShooter"));
+    let w = rustshoter::winsys::wide;
+    let (t, c) = (w(text), w("RustShoter"));
     // SAFETY: строки с NUL, окна-владельца нет
     unsafe { MessageBoxW(std::ptr::null_mut(), t.as_ptr(), c.as_ptr(), MB_YESNO | MB_ICONQUESTION | MB_TOPMOST | MB_SETFOREGROUND) == IDYES }
 }
@@ -58,7 +58,7 @@ fn done(r: Result<Option<update::Release>, String>, manual: bool) {
                     crate::tray::release();
                     match crate::install::launch(&exe) {
                         Ok(()) => { let _ = slint::quit_event_loop(); }
-                        Err(e) => report(&format!("Обновилось, но не запустилось: {e}. Запустите RustShooter заново."), true),
+                        Err(e) => report(&format!("Обновилось, но не запустилось: {e}. Запустите RustShoter заново."), true),
                     }
                 }
                 Ok(None) => { crate::settings_ui::set_update_status("", false); }

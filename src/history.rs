@@ -1,11 +1,11 @@
-//! История: последние снимки в %LOCALAPPDATA%\RustShooter\history, даже если сохранение в файл выключено.
+//! История: последние снимки в %LOCALAPPDATA%\RustShoter\history, даже если сохранение в файл выключено.
 use image::RgbaImage;
 use std::path::{Path, PathBuf};
 
 /// Сколько снимков хранить.
 pub const KEEP: usize = 20;
 
-pub fn dir() -> PathBuf { crate::winsys::known_folder_local_appdata().join("RustShooter").join("history") }
+pub fn dir() -> PathBuf { crate::winsys::known_folder_local_appdata().join("RustShoter").join("history") }
 
 /// Снимки, новые первыми (имя файла — время снимка, поэтому сортировка по имени).
 pub fn list_in(dir: &Path) -> Vec<PathBuf> {

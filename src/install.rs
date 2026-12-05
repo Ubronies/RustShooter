@@ -1,8 +1,8 @@
-//! «Установка» без установщика, как у RustyRDP: exe копируется в %LOCALAPPDATA%\Programs\RustShooter,
+//! «Установка» без установщика, как у RustyRDP: exe копируется в %LOCALAPPDATA%\Programs\RustShoter,
 //! ярлыки — в «Пуск → Rusty Inc» (общая папка моих программ; «Пуск» показывает только один уровень папок,
-//! поэтому «Удалить RustShooter» лежит рядом, а не в подпапке). Плюс запись в «Параметры → Приложения».
+//! поэтому «Удалить RustShoter» лежит рядом, а не в подпапке). Плюс запись в «Параметры → Приложения».
 //! Права администратора не нужны: всё в профиле пользователя и HKCU.
-use rustshooter::winsys;
+use rustshoter::winsys;
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -11,16 +11,16 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{MessageBoxW, IDYES, MB_ICONINF
 
 pub const UNINSTALL_ARG: &str = "--uninstall";
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-const UNINSTALL_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\RustShooter";
+const UNINSTALL_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\RustShoter";
 
-use rustshooter::winsys::wide;
+use rustshoter::winsys::wide;
 
-pub fn install_dir() -> PathBuf { winsys::known_folder_local_appdata().join("Programs").join("RustShooter") }
-pub fn installed_exe() -> PathBuf { install_dir().join("RustShooter.exe") }
+pub fn install_dir() -> PathBuf { winsys::known_folder_local_appdata().join("Programs").join("RustShoter") }
+pub fn installed_exe() -> PathBuf { install_dir().join("RustShoter.exe") }
 
 fn rusty_inc() -> PathBuf { winsys::known_folder_roaming_appdata().join(r"Microsoft\Windows\Start Menu\Programs\Rusty Inc") }
-fn shortcut_path() -> PathBuf { rusty_inc().join("RustShooter.lnk") }
-fn uninstall_shortcut_path() -> PathBuf { rusty_inc().join("Удалить RustShooter.lnk") }
+fn shortcut_path() -> PathBuf { rusty_inc().join("RustShoter.lnk") }
+fn uninstall_shortcut_path() -> PathBuf { rusty_inc().join("Удалить RustShoter.lnk") }
 
 /// PowerShell-строка в одинарных кавычках.
 fn ps_quote(s: &str) -> String { format!("'{}'", s.replace('\'', "''")) }
@@ -66,7 +66,7 @@ fn reg_dword(name: &str, val: u32) {
 /// Запись в «Параметры → Приложения» (и «Удалить» в контекстном меню ярлыка в «Пуске»).
 pub fn register_uninstall() {
     let exe = installed_exe();
-    reg_sz("DisplayName", "RustShooter");
+    reg_sz("DisplayName", "RustShoter");
     reg_sz("DisplayVersion", env!("CARGO_PKG_VERSION"));
     reg_sz("Publisher", "Rusty Inc");
     reg_sz("DisplayIcon", &format!("{},0", exe.display()));
@@ -85,8 +85,8 @@ pub fn install() -> Result<PathBuf, String> {
     std::fs::create_dir_all(install_dir()).map_err(|e| e.to_string())?;
     if !same(&me, &target) { std::fs::copy(&me, &target).map_err(|e| format!("не скопировался exe: {e}"))?; }
     std::fs::create_dir_all(rusty_inc()).map_err(|e| e.to_string())?;
-    shortcut(&shortcut_path(), &target, "", "RustShooter — скриншоты")?;
-    shortcut(&uninstall_shortcut_path(), &target, UNINSTALL_ARG, "Удалить RustShooter")?;
+    shortcut(&shortcut_path(), &target, "", "RustShoter — скриншоты")?;
+    shortcut(&uninstall_shortcut_path(), &target, UNINSTALL_ARG, "Удалить RustShoter")?;
     register_uninstall();
     Ok(target)
 }
@@ -94,14 +94,14 @@ pub fn install() -> Result<PathBuf, String> {
 pub fn launch(exe: &Path) -> Result<(), String> { Command::new(exe).spawn().map(drop).map_err(|e| e.to_string()) }
 
 fn message(text: &str, flags: u32) -> i32 {
-    let (t, c) = (wide(text), wide("RustShooter"));
+    let (t, c) = (wide(text), wide("RustShoter"));
     // SAFETY: строки с NUL, окна-владельца нет
     unsafe { MessageBoxW(std::ptr::null_mut(), t.as_ptr(), c.as_ptr(), flags) }
 }
 
-/// `RustShooter.exe --uninstall`: спросить, закрыть работающую копию, убрать всё, кроме снимков.
+/// `RustShoter.exe --uninstall`: спросить, закрыть работающую копию, убрать всё, кроме снимков.
 pub fn uninstall() {
-    if message("Удалить RustShooter?\n\nСкриншоты и видео останутся в своих папках.", MB_YESNO | MB_ICONQUESTION) != IDYES { return; }
+    if message("Удалить RustShoter?\n\nСкриншоты и видео останутся в своих папках.", MB_YESNO | MB_ICONQUESTION) != IDYES { return; }
     crate::tray::ask_running_to_quit();
     let _ = winsys::set_autostart(false);
     let _ = std::fs::remove_file(shortcut_path());
@@ -110,9 +110,9 @@ pub fn uninstall() {
     let k = wide(UNINSTALL_KEY);
     // SAFETY: строка с NUL
     unsafe { RegDeleteTreeW(HKEY_CURRENT_USER, k.as_ptr()) };
-    if let Some(d) = rustshooter::settings::Settings::path().parent() { let _ = std::fs::remove_dir_all(d); }
+    if let Some(d) = rustshoter::settings::Settings::path().parent() { let _ = std::fs::remove_dir_all(d); }
     // история снимков — кэш программы, не папка пользователя
-    if let Some(d) = rustshooter::history::dir().parent() { let _ = std::fs::remove_dir_all(d); }
+    if let Some(d) = rustshoter::history::dir().parent() { let _ = std::fs::remove_dir_all(d); }
     let dir = install_dir();
     if std::env::current_exe().is_ok_and(|e| e.starts_with(&dir)) {
         // свой exe, пока он запущен, не удалить: cmd подождёт ~2 с, пока мы выйдем
@@ -121,7 +121,7 @@ pub fn uninstall() {
     } else {
         let _ = std::fs::remove_dir_all(&dir);
     }
-    message("RustShooter удалён.", MB_OK | MB_ICONINFORMATION);
+    message("RustShoter удалён.", MB_OK | MB_ICONINFORMATION);
 }
 
 #[cfg(test)]
@@ -133,18 +133,18 @@ mod tests {
 
     #[test]
     fn shortcuts_straight_in_rusty_inc() {
-        assert!(shortcut_path().ends_with(r"Programs\Rusty Inc\RustShooter.lnk"), "{}", shortcut_path().display());
-        assert!(uninstall_shortcut_path().ends_with(r"Programs\Rusty Inc\Удалить RustShooter.lnk"));
+        assert!(shortcut_path().ends_with(r"Programs\Rusty Inc\RustShoter.lnk"), "{}", shortcut_path().display());
+        assert!(uninstall_shortcut_path().ends_with(r"Programs\Rusty Inc\Удалить RustShoter.lnk"));
         assert!(shortcut_path().is_absolute());
     }
 
     #[test]
     fn installs_into_local_programs() {
-        assert!(installed_exe().ends_with(r"AppData\Local\Programs\RustShooter\RustShooter.exe"), "{}", installed_exe().display());
+        assert!(installed_exe().ends_with(r"AppData\Local\Programs\RustShoter\RustShoter.exe"), "{}", installed_exe().display());
     }
 
     #[test]
     fn uninstall_string_quoted() {
-        assert_eq!(uninstall_command(Path::new(r"C:\a b\RustShooter.exe")), r#""C:\a b\RustShooter.exe" --uninstall"#);
+        assert_eq!(uninstall_command(Path::new(r"C:\a b\RustShoter.exe")), r#""C:\a b\RustShoter.exe" --uninstall"#);
     }
 }

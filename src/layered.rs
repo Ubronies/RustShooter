@@ -12,11 +12,11 @@ type WndProcFn = unsafe extern "system" fn(HWND, u32, WPARAM, LPARAM) -> LRESULT
 
 impl Layered {
     /// Сквозное для мыши окно (рамка, подсветка).
-    pub fn new() -> Option<Layered> { Self::with("RustShooter.layer", WS_EX_TRANSPARENT, DefWindowProcW) }
+    pub fn new() -> Option<Layered> { Self::with("RustShoter.layer", WS_EX_TRANSPARENT, DefWindowProcW) }
 
     /// `extra` — добавочные стили; без WS_EX_TRANSPARENT окно ловит мышь там, где альфа не ноль.
     pub fn with(class: &str, extra: u32, proc_: WndProcFn) -> Option<Layered> {
-        let class = rustshooter::winsys::wide(class);
+        let class = rustshoter::winsys::wide(class);
         // SAFETY: класс регистрируется повторно без вреда (ошибка «уже есть» игнорируется), строки живут до конца
         let h = unsafe {
             let inst = GetModuleHandleW(null());

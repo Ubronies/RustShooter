@@ -1,6 +1,6 @@
 //! Окно подсветки курсора и кликов на время записи: 96×96 вокруг курсора, в видео попадает, мышь пропускает.
 use crate::layered::Layered;
-use rustshooter::record::highlight::ring;
+use rustshoter::record::highlight::ring;
 use std::time::{Duration, Instant};
 use tiny_skia::{Paint, PathBuilder, Pixmap, Stroke, Transform};
 use windows_sys::Win32::Foundation::POINT;

@@ -1,8 +1,8 @@
 <p align="center">
-  <img src="assets/icon.png" width="128" alt="RustShooter">
+  <img src="assets/icon.png" width="128" alt="RustShoter">
 </p>
 
-<h1 align="center">RustShooter</h1>
+<h1 align="center">RustShoter</h1>
 
 <p align="center">
   <b>Скриншоты и запись экрана для Windows — мгновенно, прямо поверх экрана.</b><br>
@@ -10,7 +10,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/Ubronies/RustShooter/releases/latest"><img src="https://img.shields.io/github/v/release/Ubronies/RustShooter?label=%D0%B2%D0%B5%D1%80%D1%81%D0%B8%D1%8F" alt="версия"></a>
+  <a href="https://github.com/Ubronies/RustShoter/releases/latest"><img src="https://img.shields.io/github/v/release/Ubronies/RustShoter?label=%D0%B2%D0%B5%D1%80%D1%81%D0%B8%D1%8F" alt="версия"></a>
   <img src="https://img.shields.io/badge/Windows-10%20%7C%2011-0078D4" alt="Windows 10 | 11">
   <img src="https://img.shields.io/badge/Rust-2024-B7410E" alt="Rust">
   <a href="LICENSE"><img src="https://img.shields.io/badge/%D0%BB%D0%B8%D1%86%D0%B5%D0%BD%D0%B7%D0%B8%D1%8F-MIT-green" alt="MIT"></a>
@@ -80,7 +80,7 @@
 
 Ctrl+Shift+PrtScr → выделить область (правый клик — «Весь этот экран») → запись идёт сразу
 (или по кнопке «Старт», если так выбрано в настройках). Красная пунктирная рамка и панель управления
-в видео не попадают. Тот же Ctrl+Shift+PrtScr — стоп; файл появляется в папке «Видео\RustShooter»,
+в видео не попадают. Тот же Ctrl+Shift+PrtScr — стоп; файл появляется в папке «Видео\RustShoter»,
 клик по уведомлению открывает его в Проводнике.
 
 - **Качество**: 720p/30, 1080p/30, 1080p/60, 1440p/60, 4K/60. Область больше пресета уменьшается до него.
@@ -95,10 +95,10 @@ Ctrl+Shift+PrtScr → выделить область (правый клик —
 
 ## Установка
 
-Скачать `RustShooter.exe` из [Releases](https://github.com/Ubronies/RustShooter/releases) и запустить.
-В меню трея есть «Установить в систему»: программа скопируется в `%LOCALAPPDATA%\Programs\RustShooter`,
+Скачать `RustShoter.exe` из [Releases](https://github.com/Ubronies/RustShoter/releases) и запустить.
+В меню трея есть «Установить в систему»: программа скопируется в `%LOCALAPPDATA%\Programs\RustShoter`,
 появится в «Пуск → Rusty Inc» и в «Параметры → Приложения». Права администратора не нужны.
-Удаление — ярлык «Удалить RustShooter» там же или «Параметры → Приложения».
+Удаление — ярлык «Удалить RustShoter» там же или «Параметры → Приложения».
 
 Размер exe: около 18 МБ, один файл, без установщика. Обновления программа находит сама
 (проверка GitHub Releases), что нового — в [CHANGELOG.md](CHANGELOG.md).
@@ -112,7 +112,7 @@ cargo test
 cargo build --release
 ```
 
-Готовый файл — `target\release\rustshooter.exe`.
+Готовый файл — `target\release\rustshoter.exe`.
 
 ## Лицензия
 

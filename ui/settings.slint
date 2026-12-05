@@ -222,7 +222,7 @@ component HotkeysPage inherits VerticalLayout {
     if Cfg.prtscr-taken: InfoBar {
         level: "warning";
         title: "PrtScr сейчас забирает Windows (Ножницы)";
-        detail: Cfg.prtscr-relogin ? "Отключено. Может понадобиться выйти из системы и войти снова." : "Пока это включено, RustShooter не получит клавишу PrtScr.";
+        detail: Cfg.prtscr-relogin ? "Отключено. Может понадобиться выйти из системы и войти снова." : "Пока это включено, RustShoter не получит клавишу PrtScr.";
         action: Cfg.prtscr-relogin ? "" : "Отключить";
         acted => { Cfg.disable-snipping(); }
     }
@@ -497,7 +497,7 @@ component AboutPage inherits VerticalLayout {
                 VerticalLayout {
                     alignment: center;
                     spacing: 2px;
-                    Heading { text: "RustShooter"; font-size: Theme.display; }
+                    Heading { text: "RustShoter"; font-size: Theme.display; }
                     Caption { text: "Версия " + Cfg.version; horizontal-alignment: left; }
                 }
             }
@@ -507,7 +507,7 @@ component AboutPage inherits VerticalLayout {
             }
             HorizontalLayout {
                 alignment: start;
-                Link { text: "github.com/Ubronies/RustShooter"; clicked => { Cfg.open-url("https://github.com/Ubronies/RustShooter"); } }
+                Link { text: "github.com/Ubronies/RustShoter"; clicked => { Cfg.open-url("https://github.com/Ubronies/RustShoter"); } }
             }
             Caption { text: "Лицензия MIT"; horizontal-alignment: left; }
         }
@@ -520,7 +520,7 @@ component AboutPage inherits VerticalLayout {
                 spacing: 8px;
                 alignment: start;
                 Button { text: Cfg.update-busy ? "Проверяю…" : "Проверить обновления"; glyph: "\u{E895}"; primary: true; enabled: !Cfg.update-busy; clicked => { Cfg.find-updates(); } }
-                Button { text: "Сообщить об ошибке"; glyph: "\u{EBE8}"; clicked => { Cfg.open-url("https://github.com/Ubronies/RustShooter/issues/new"); } }
+                Button { text: "Сообщить об ошибке"; glyph: "\u{EBE8}"; clicked => { Cfg.open-url("https://github.com/Ubronies/RustShoter/issues/new"); } }
             }
             if Cfg.update-status != "": Label { text: Cfg.update-status; wrap: word-wrap; }
         }
@@ -528,7 +528,7 @@ component AboutPage inherits VerticalLayout {
 }
 
 export component SettingsWindow inherits Window {
-    title: "RustShooter — настройки";
+    title: "RustShoter — настройки";
     icon: @image-url("assets/logo.png");
     preferred-width: 900px;
     preferred-height: 640px;
@@ -552,7 +552,7 @@ export component SettingsWindow inherits Window {
                 padding-bottom: 16px;
                 spacing: 10px;
                 Image { source: @image-url("assets/logo.png"); width: 28px; height: 28px; }
-                Heading { text: "RustShooter"; font-size: Theme.display; }
+                Heading { text: "RustShoter"; font-size: Theme.display; }
             }
             for n[i] in [
                 { g: "\u{E713}", t: "Общие" },
@@ -591,7 +591,7 @@ export component SettingsWindow inherits Window {
 
 // Маленькая панель у трея: что снять.
 export component PickPanel inherits Window {
-    title: "RustShooter";
+    title: "RustShoter";
     no-frame: true;
     always-on-top: true;
     background: Theme.card;

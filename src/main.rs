@@ -19,32 +19,35 @@ mod update_ui;
 #[cfg(test)]
 mod test_ui;
 use tray::TrayCmd;
-use rustshooter::hotkeys::Action;
-use rustshooter::settings::TrayClick;
+use rustshoter::hotkeys::Action;
+use rustshoter::settings::TrayClick;
 
 fn main() {
     if std::env::args().any(|a| a == install::UNINSTALL_ARG) { return install::uninstall(); }
     if !tray::single() { return; }
+    if rustshoter::settings::migrate_old_name() {
+        let _ = rustshoter::winsys::set_autostart(rustshoter::settings::Settings::load().autostart);
+    }
     // первый запуск: файла настроек ещё нет
-    let first_run = !rustshooter::settings::Settings::path().exists();
+    let first_run = !rustshoter::settings::Settings::path().exists();
     if install::is_installed() {
         // версия в «Приложениях» и путь автозапуска — к этой копии
         install::register_uninstall();
-        let _ = rustshooter::winsys::set_autostart(rustshooter::settings::Settings::load().autostart);
+        let _ = rustshoter::winsys::set_autostart(rustshoter::settings::Settings::load().autostart);
     }
     // рисуем видеокартой (кадр 4K перерисовывается на каждое движение мыши); нет OpenGL — программно
     let sel = || slint::BackendSelector::new().with_winit_window_attributes_hook(overlay::window_attributes);
     if sel().renderer_name("femtovg".into()).select().is_err() { let _ = sel().renderer_name("software".into()).select(); }
     // хвост прошлого обновления
-    if let Ok(exe) = std::env::current_exe() { rustshooter::update::cleanup(&exe); }
-    rustshooter::capture::warm_up();
+    if let Ok(exe) = std::env::current_exe() { rustshoter::update::cleanup(&exe); }
+    rustshoter::capture::warm_up();
     overlay::prewarm();
     tray::set_can_install(!install::is_installed() && !install::is_dev_build());
     let settings = SettingsWindow::new().expect("окно настроек");
     // хоткеи приходят из своего потока — в цикл событий UI; регистрирует их setup ниже
-    rustshooter::hotkeys::start(|a| { let _ = slint::invoke_from_event_loop(move || flow::on_action(a)); });
+    rustshoter::hotkeys::start(|a| { let _ = slint::invoke_from_event_loop(move || flow::on_action(a)); });
     let show_settings = settings_ui::setup(&settings);
-    if first_run && rustshooter::winsys::snipping_prtscr_enabled() {
+    if first_run && rustshoter::winsys::snipping_prtscr_enabled() {
         // PrtScr забирают «Ножницы» — сразу показать плашку на вкладке горячих клавиш
         settings.set_page(1);
         show_settings();
@@ -72,7 +75,7 @@ fn main() {
         }
         TrayCmd::Install => match install::install().and_then(|exe| { tray::release(); install::launch(&exe) }) {
             Ok(()) => { let _ = slint::quit_event_loop(); }
-            Err(e) => tray::toast("RustShooter", &format!("Не установилось: {e}")),
+            Err(e) => tray::toast("RustShoter", &format!("Не установилось: {e}")),
         },
         TrayCmd::History => history_ui::show(),
         TrayCmd::CheckUpdates => update_ui::check(true),
@@ -87,8 +90,8 @@ fn main() {
 fn later(a: Action) { slint::Timer::single_shot(std::time::Duration::from_millis(200), move || flow::on_action(a)); }
 
 /// Зарегистрировать хоткеи и «две кнопки мыши».
-fn apply_hotkeys(s: &rustshooter::settings::Settings) -> Vec<(Action, Result<(), String>)> {
-    let r = rustshooter::hotkeys::register_all(&s.hotkeys);
-    rustshooter::hotkeys::set_mouse_both(s.mouse_both_screenshot, s.mouse_both_video);
+fn apply_hotkeys(s: &rustshoter::settings::Settings) -> Vec<(Action, Result<(), String>)> {
+    let r = rustshoter::hotkeys::register_all(&s.hotkeys);
+    rustshoter::hotkeys::set_mouse_both(s.mouse_both_screenshot, s.mouse_both_video);
     r
 }
