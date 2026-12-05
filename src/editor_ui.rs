@@ -100,6 +100,7 @@ pub fn start(shot: Shot, rect: (u32, u32, u32, u32), title: String, settings: &S
     let base = crop(&shot, &r);
     if !settings.always_editor {
         if let Err(e) = output::deliver(&base, settings, &title) { tray::toast("RustShooter", &format!("Не сохранилось: {e}")); }
+        crate::history_ui::remember(&base);
         return overlay::close();
     }
     let ui = overlay::prepare(&shot);
@@ -176,6 +177,8 @@ pub fn start(shot: Shot, rect: (u32, u32, u32, u32), title: String, settings: &S
         let ed = e.borrow();
         let img = ed.doc.render();
         let fail = |e: String| tray::toast("RustShooter", &e);
+        // в историю — то, что ушло пользователю; закрытие без действия и распознавание — нет
+        if !matches!(what.as_str(), "close" | "ocr") { crate::history_ui::remember(&img); }
         match what.as_str() {
             // ошибка сохранения — тост, редактор остаётся открытым, снимок не потерян
             "deliver" => match output::deliver(&img, &ed.settings, &ed.title) {

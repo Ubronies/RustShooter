@@ -66,6 +66,12 @@ impl Layer {
 }
 
 unsafe extern "system" fn proc_(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT {
+    if msg == WM_SETCURSOR {
+        // крестик — всегда, даже пока состояние занято; TRUE — система стрелку поверх не ставит
+        // SAFETY: системный курсор
+        unsafe { SetCursor(LoadCursorW(std::ptr::null_mut(), IDC_CROSS)) };
+        return 1;
+    }
     let pt = ((l & 0xffff) as i16 as f32, ((l >> 16) & 0xffff) as i16 as f32);
     let handled = L.with(|c| {
         // занято — сообщение пришло синхронно изнутри нашей же обработки (ReleaseCapture шлёт WM_CAPTURECHANGED)
@@ -97,10 +103,6 @@ unsafe extern "system" fn proc_(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRES
             WM_RBUTTONUP => {
                 ly.strokes.pop();
                 ly.redraw_all();
-            }
-            WM_SETCURSOR => {
-                // SAFETY: системный курсор
-                unsafe { SetCursor(LoadCursorW(std::ptr::null_mut(), IDC_CROSS)) };
             }
             _ => return false,
         }
@@ -140,5 +142,16 @@ mod tests {
         });
         hide();
         assert!(!is_on());
+    }
+    /// Крестик ставится всегда, даже пока состояние занято, и сообщение считается обработанным (TRUE).
+    #[test]
+    fn cursor_is_cross_even_while_busy() {
+        show(0, 0, 8, 8, 0xff0000, 3);
+        L.with(|c| {
+            let _busy = c.borrow_mut();
+            // SAFETY: процедура вызывается напрямую
+            assert_eq!(unsafe { proc_(std::ptr::null_mut(), WM_SETCURSOR, 0, 0) }, 1);
+        });
+        hide();
     }
 }

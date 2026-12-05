@@ -1,7 +1,7 @@
 // Окно настроек в стиле Windows 11: меню слева, карточки справа. Всё применяется сразу, без «Сохранить».
 import { ScrollView } from "std-widgets.slint";
 import { Theme } from "theme.slint";
-import { Label, Caption, Heading, Card, Toggle, Check, Button, ComboBox, Segmented, Slider, InfoBar, Field } from "controls.slint";
+import { Label, Caption, Heading, Card, Toggle, Check, Button, ComboBox, Segmented, Slider, InfoBar, Field, Link } from "controls.slint";
 
 // Значения настроек: Rust пишет их при открытии и читает целиком на каждое `changed`.
 export global Cfg {
@@ -62,6 +62,11 @@ export global Cfg {
     callback record-stop();
     callback clear-hotkey(int);
     callback disable-snipping();
+    // О программе: проверка обновлений и ссылки на GitHub
+    in property <string> update-status;
+    in property <bool> update-busy;
+    callback find-updates();
+    callback open-url(string);
     callback set-name(string);
     pure callback preview-name(string) -> string;
     pure callback bad-chars(string) -> string;
@@ -479,6 +484,49 @@ component NameDialog inherits Rectangle {
     }
 }
 
+component AboutPage inherits VerticalLayout {
+    spacing: 12px;
+    Card {
+        VerticalLayout {
+            padding: Theme.pad;
+            spacing: 10px;
+            HorizontalLayout {
+                spacing: 14px;
+                alignment: start;
+                Image { source: @image-url("assets/logo.png"); width: 56px; height: 56px; }
+                VerticalLayout {
+                    alignment: center;
+                    spacing: 2px;
+                    Heading { text: "RustShooter"; font-size: Theme.display; }
+                    Caption { text: "Версия " + Cfg.version; horizontal-alignment: left; }
+                }
+            }
+            Label {
+                text: "Скриншоты и запись экрана для Windows: редактор пометок, распознавание текста, видео со звуком. Без облака и подписок — в сеть ходит только проверка обновлений на GitHub.";
+                wrap: word-wrap;
+            }
+            HorizontalLayout {
+                alignment: start;
+                Link { text: "github.com/Ubronies/RustShooter"; clicked => { Cfg.open-url("https://github.com/Ubronies/RustShooter"); } }
+            }
+            Caption { text: "Лицензия MIT"; horizontal-alignment: left; }
+        }
+    }
+    Card {
+        VerticalLayout {
+            padding: Theme.pad;
+            spacing: 10px;
+            HorizontalLayout {
+                spacing: 8px;
+                alignment: start;
+                Button { text: Cfg.update-busy ? "Проверяю…" : "Проверить обновления"; glyph: "\u{E895}"; primary: true; enabled: !Cfg.update-busy; clicked => { Cfg.find-updates(); } }
+                Button { text: "Сообщить об ошибке"; glyph: "\u{EBE8}"; clicked => { Cfg.open-url("https://github.com/Ubronies/RustShooter/issues/new"); } }
+            }
+            if Cfg.update-status != "": Label { text: Cfg.update-status; wrap: word-wrap; }
+        }
+    }
+}
+
 export component SettingsWindow inherits Window {
     title: "RustShooter — настройки";
     icon: @image-url("assets/logo.png");
@@ -533,10 +581,7 @@ export component SettingsWindow inherits Window {
                 if root.page == 1: HotkeysPage {}
                 if root.page == 2: ShotsPage { edit-name => { root.naming = true; } }
                 if root.page == 3: VideoPage { edit-name => { root.naming-video = true; } }
-                if root.page >= 4: Card {
-                    height: 80px;
-                    Label { text: "RustShooter " + Cfg.version + " — открытый скриншотер для Windows. Подробности — в следующей версии."; }
-                }
+                if root.page >= 4: AboutPage {}
             }
         }
     }

@@ -107,13 +107,23 @@ pub fn save_as_dialog(owner: isize, img: &RgbaImage, s: &Settings, title: &str) 
 pub fn print(img: &RgbaImage) -> Result<(), String> {
     let p = std::env::temp_dir().join(format!("RustShooter-print-{}.png", std::process::id()));
     std::fs::write(&p, output::encode(img, ImageFormat::Png, 90)?).map_err(|e| e.to_string())?;
-    let (verb, file) = (wide("print"), wide(&p.to_string_lossy()));
+    if !shell("print", &p.to_string_lossy()) { return Err("нет программы для печати картинок".into()); }
+    Ok(())
+}
+
+/// Системное действие для файла, папки или ссылки (как двойной клик в Проводнике).
+fn shell(verb: &str, target: &str) -> bool {
+    let (verb, file) = (wide(verb), wide(target));
     // SAFETY: строки с NUL
     let r = unsafe {
         windows_sys::Win32::UI::Shell::ShellExecuteW(std::ptr::null_mut(), verb.as_ptr(), file.as_ptr(), std::ptr::null(), std::ptr::null(), 1)
     };
-    if r as isize <= 32 { return Err("нет программы для печати картинок".into()); }
-    Ok(())
+    r as isize > 32
+}
+
+/// Открыть ссылку в браузере или папку в Проводнике.
+pub fn open(target: &str) {
+    if !shell("open", target) { crate::tray::toast("RustShooter", &format!("Не открылось: {target}")); }
 }
 
 /// Распознать текст встроенным распознавателем Windows (языки — из профиля пользователя). Строки — через \n.

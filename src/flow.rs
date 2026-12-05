@@ -69,7 +69,7 @@ pub fn on_action(a: Action) {
     if s.silent || (s.silent_auto_fullscreen && foreground_is_fullscreen(&mon)) {
         // тихо: ни окон, ни уведомлений — игра не сворачивается
         let shot = if matches!(mode, overlay::Mode::Desktop) { capture::grab_all(s.show_cursor) } else { capture::grab_monitor(&mon, s.show_cursor) };
-        if let Ok(shot) = shot { let _ = output::deliver(&shot.image, &s, ""); }
+        if let Ok(shot) = shot { let _ = output::deliver(&shot.image, &s, ""); crate::history_ui::remember(&shot.image); }
         return;
     }
     let region = matches!(mode, overlay::Mode::Region);

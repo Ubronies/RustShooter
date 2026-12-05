@@ -36,6 +36,17 @@ thread_local! {
     static SELECTING: Cell<bool> = const { Cell::new(false) };
 }
 
+fn add_note(ses: &mut Session, text: &str) {
+    if !ses.note.is_empty() { ses.note.push('\n'); }
+    ses.note += text;
+    ses.panel.set_message(ses.note.as_str().into());
+}
+
+/// Камера не открылась уже после старта записи (она открывается в фоне).
+fn camera_failed(e: String) {
+    S.with(|s| if let Some(ses) = s.borrow_mut().as_mut() { ses._camera = None; add_note(ses, &format!("Камера не подключилась: {e}")); });
+}
+
 fn state() -> RecState {
     if SELECTING.with(Cell::get) { return RecState::Selecting; }
     S.with(|s| s.borrow().as_ref().map(|s| s.state)).unwrap_or(RecState::Idle)
@@ -165,13 +176,9 @@ fn start_recording() {
             ses._highlight = crate::highlight_ui::start(s.highlight_cursor, s.highlight_clicks);
             if let Some(id) = s.camera.as_deref() {
                 let at = (ses.mon.rect.left + ses.area.0 as i32, ses.mon.rect.top + (ses.area.1 + ses.area.3) as i32);
-                match crate::camera_ui::start(id, s.cam_size, ses.mon.scale, at) {
+                match crate::camera_ui::start(id, s.cam_size, ses.mon.scale, at, camera_failed) {
                     Ok(b) => ses._camera = Some(b),
-                    Err(e) => {
-                        if !ses.note.is_empty() { ses.note.push('\n'); }
-                        ses.note += &format!("Камера не подключилась: {e}");
-                        ses.panel.set_message(ses.note.as_str().into());
-                    }
+                    Err(e) => add_note(ses, &format!("Камера не подключилась: {e}")),
                 }
             }
             ses.panel.set_started(true);

@@ -1,7 +1,7 @@
 //! Веб-камера через Media Foundation Source Reader: кадры RGB32 в своём потоке.
 use image::RgbaImage;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{mpsc, Arc};
+use std::sync::Arc;
 use std::thread::JoinHandle;
 use windows::Win32::Media::MediaFoundation::*;
 use windows::Win32::System::Com::{CoInitializeEx, CoTaskMemFree, COINIT_MULTITHREADED};
@@ -130,10 +130,10 @@ fn read(o: &Opened) -> windows::core::Result<Option<RgbaImage>> {
 }
 
 impl Camera {
-    /// Ошибка — камера не найдена или занята другой программой (проверяется первым кадром).
-    pub fn start(id: &str, on_frame: impl Fn(RgbaImage) + Send + 'static) -> Result<Camera, String> {
+    /// Не ждёт камеру: открытие идёт в своём потоке (до секунды). Камера не найдена или занята
+    /// другой программой (проверяется первым кадром) — `on_error`.
+    pub fn start(id: &str, on_frame: impl Fn(RgbaImage) + Send + 'static, on_error: impl FnOnce(String) + Send + 'static) -> Camera {
         let (id, stop) = (id.to_owned(), Arc::new(AtomicBool::new(false)));
-        let (tx, rx) = mpsc::channel();
         let flag = stop.clone();
         let thread = std::thread::spawn(move || {
             // первый настоящий кадр — доказательство, что камера не занята
@@ -141,8 +141,8 @@ impl Camera {
                 if let Some(f) = read(&o)? { break Ok((o, f)); }
             });
             let (o, first) = match opened {
-                Ok(v) => { let _ = tx.send(Ok(())); v }
-                Err(e) => { let _ = tx.send(Err(e.message())); return; }
+                Ok(v) => v,
+                Err(e) => { let e = e.message(); return on_error(if e.is_empty() { "камера недоступна".into() } else { e }); }
             };
             on_frame(first);
             while !flag.load(Ordering::Relaxed) {
@@ -155,11 +155,7 @@ impl Camera {
             // SAFETY: источник наш, чтение уже остановлено
             unsafe { let _ = o.src.Shutdown(); }
         });
-        match rx.recv() {
-            Ok(Ok(())) => Ok(Camera { stop, thread: Some(thread) }),
-            Ok(Err(e)) => { let _ = thread.join(); Err(if e.is_empty() { "камера недоступна".into() } else { e }) }
-            Err(_) => Err("камера недоступна".into()),
-        }
+        Camera { stop, thread: Some(thread) }
     }
 }
 
@@ -186,5 +182,15 @@ mod tests {
         assert_eq!(super::bgrx_to_rgba(&bottom, 2, 2, -12).unwrap(), img);
         // короткий буфер — не паника, а None
         assert!(super::bgrx_to_rgba(&top[..18], 2, 2, 12).is_none());
+    }
+    #[test]
+    fn missing_camera_reports_error_without_blocking() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let t = std::time::Instant::now();
+        let cam = super::Camera::start("нет-такой-камеры", |_| {}, move |e| { let _ = tx.send(e); });
+        assert!(t.elapsed() < std::time::Duration::from_millis(50), "start не ждёт камеру");
+        let e = rx.recv_timeout(std::time::Duration::from_secs(5)).expect("ошибка пришла колбэком");
+        assert!(!e.is_empty());
+        drop(cam);
     }
 }

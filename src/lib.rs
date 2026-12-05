@@ -8,3 +8,5 @@ pub mod hdr;
 pub mod capture;
 pub mod output;
 pub mod record;
+pub mod history;
+pub mod update;

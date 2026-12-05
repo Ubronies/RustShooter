@@ -14,6 +14,8 @@ mod layered;
 mod draw_layer;
 mod highlight_ui;
 mod camera_ui;
+mod history_ui;
+mod update_ui;
 #[cfg(test)]
 mod test_ui;
 use tray::TrayCmd;
@@ -33,6 +35,8 @@ fn main() {
     // рисуем видеокартой (кадр 4K перерисовывается на каждое движение мыши); нет OpenGL — программно
     let sel = || slint::BackendSelector::new().with_winit_window_attributes_hook(overlay::window_attributes);
     if sel().renderer_name("femtovg".into()).select().is_err() { let _ = sel().renderer_name("software".into()).select(); }
+    // хвост прошлого обновления
+    if let Ok(exe) = std::env::current_exe() { rustshooter::update::cleanup(&exe); }
     rustshooter::capture::warm_up();
     overlay::prewarm();
     tray::set_can_install(!install::is_installed() && !install::is_dev_build());
@@ -50,10 +54,13 @@ fn main() {
     }
     let cur = flow::settings();
     tray::set_silent(cur.silent);
+    let about = slint::ComponentHandle::as_weak(&settings);
     tray::install(move |cmd| { match cmd {
-        TrayCmd::Settings | TrayCmd::About => show_settings(),
-        TrayCmd::Screenshot => flow::on_action(Action::Region),
-        TrayCmd::Video => flow::on_action(Action::Record),
+        TrayCmd::Settings => show_settings(),
+        TrayCmd::About => { if let Some(w) = about.upgrade() { w.set_page(4); } show_settings() }
+        // меню трея гаснет плавно — снимаем, когда его уже нет на экране
+        TrayCmd::Screenshot => later(Action::Region),
+        TrayCmd::Video => later(Action::Record),
         TrayCmd::Click => match flow::settings().tray_click {
             TrayClick::ShowPanel => settings_ui::show_pick_panel(),
             TrayClick::Region => flow::on_action(Action::Region),
@@ -67,13 +74,17 @@ fn main() {
             Ok(()) => { let _ = slint::quit_event_loop(); }
             Err(e) => tray::toast("RustShooter", &format!("Не установилось: {e}")),
         },
+        TrayCmd::History => history_ui::show(),
+        TrayCmd::CheckUpdates => update_ui::check(true),
         TrayCmd::Quit => { let _ = slint::quit_event_loop(); }
-        _ => tray::toast("RustShooter", "Будет в следующей версии"),
     }});
+    if cur.check_updates { update_ui::check(false); }
     // окон может не быть вовсе: программа живёт в трее
     slint::run_event_loop_until_quit().expect("цикл событий");
     tray::remove();
 }
+
+fn later(a: Action) { slint::Timer::single_shot(std::time::Duration::from_millis(200), move || flow::on_action(a)); }
 
 /// Зарегистрировать хоткеи и «две кнопки мыши».
 fn apply_hotkeys(s: &rustshooter::settings::Settings) -> Vec<(Action, Result<(), String>)> {

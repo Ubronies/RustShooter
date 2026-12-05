@@ -243,4 +243,34 @@ mod tests {
         w.dispatch_event(WindowEvent::PointerReleased { position: at(230.0, 230.0), button: PointerEventButton::Left });
         assert_eq!(ui.get_sel(), PxRect { x: 100, y: 100, w: 130, h: 130 });
     }
+    #[test]
+    fn number_preview_hides_after_click_until_mouse_moves() {
+        use slint::platform::{PointerEventButton, WindowEvent};
+        use slint::LogicalPosition;
+        crate::test_ui::init();
+        let ui = Overlay::new().unwrap();
+        ui.window().set_size(slint::PhysicalSize::new(400, 300));
+        let mut black = slint::SharedPixelBuffer::<slint::Rgba8Pixel>::new(400, 300);
+        for p in black.make_mut_slice() { *p = slint::Rgba8Pixel { r: 0, g: 0, b: 0, a: 255 }; }
+        ui.set_shot(slint::Image::from_rgba8(black));
+        ui.set_sel(PxRect { x: 0, y: 0, w: 400, h: 300 });
+        ui.set_has_sel(true);
+        ui.set_done(true);
+        ui.set_editing(true);
+        ui.set_locked(true);
+        ui.set_tool(7);
+        ui.set_thickness(4);
+        ui.show().unwrap();
+        let w = ui.window();
+        let at = |x: f32, y: f32| LogicalPosition::new(x, y);
+        // белый край кружка-превью слева от цифры
+        let white = || { let b = crate::test_ui::render(400, 300); let p = b[100 * 400 + 90]; p[0] > 200 && p[1] > 200 };
+        w.dispatch_event(WindowEvent::PointerMoved { position: at(100.0, 100.0) });
+        assert!(white(), "превью у курсора");
+        w.dispatch_event(WindowEvent::PointerPressed { position: at(100.0, 100.0), button: PointerEventButton::Left });
+        w.dispatch_event(WindowEvent::PointerReleased { position: at(100.0, 100.0), button: PointerEventButton::Left });
+        assert!(!white(), "поставленный номер не закрыт превью следующего");
+        w.dispatch_event(WindowEvent::PointerMoved { position: at(101.0, 100.0) });
+        assert!(white(), "сдвинули мышь — превью вернулось");
+    }
 }

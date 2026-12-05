@@ -1,0 +1,68 @@
+// История: последние снимки сеткой. Клик — снова в буфер, двойной клик — открыть в редакторе.
+import { ScrollView } from "std-widgets.slint";
+import { Theme } from "theme.slint";
+import { Caption, Heading, Button } from "controls.slint";
+
+export component HistoryWindow inherits Window {
+    title: "RustShooter — история";
+    icon: @image-url("assets/logo.png");
+    in property <bool> mica;
+    background: mica ? transparent : Theme.backdrop;
+    default-font-family: Theme.font;
+    in property <[image]> shots;
+    in property <string> status;
+    callback copy(int);
+    callback edit(int);
+    callback open-folder();
+    property <int> cols: 4;
+    property <length> cell-w: 176px;
+    property <length> cell-h: 124px;
+    property <length> gap: 10px;
+    preferred-width: cols * cell-w + (cols - 1) * gap + 48px;
+    preferred-height: 560px;
+    min-width: self.preferred-width;
+    min-height: 320px;
+
+    VerticalLayout {
+        padding: 24px;
+        spacing: 12px;
+        HorizontalLayout {
+            spacing: 12px;
+            VerticalLayout {
+                spacing: 2px;
+                Heading { text: "История"; font-size: Theme.display; }
+                Caption { text: root.status != "" ? root.status : "Клик — в буфер обмена, двойной клик — открыть в редакторе"; horizontal-alignment: left; }
+            }
+            Rectangle {}
+            Button { text: "Папка"; glyph: "\u{E838}"; clicked => { root.open-folder(); } }
+        }
+        if shots.length == 0: Rectangle {
+            Caption { text: "Пока пусто: здесь появятся последние 20 скриншотов."; }
+        }
+        if shots.length > 0: ScrollView {
+            content-height: ceil(shots.length / cols) * (cell-h + gap);
+            for s[i] in root.shots: Rectangle {
+                x: mod(i, cols) * (cell-w + gap);
+                y: floor(i / cols) * (cell-h + gap);
+                width: cell-w;
+                height: cell-h;
+                border-radius: Theme.radius;
+                background: ta.pressed ? Theme.subtle-pressed : ta.has-hover ? Theme.subtle : Theme.card;
+                border-width: 1px;
+                border-color: ta.has-hover ? Theme.accent : Theme.card-stroke;
+                Image {
+                    x: 6px; y: 6px;
+                    width: parent.width - 12px;
+                    height: parent.height - 12px;
+                    source: s;
+                    image-fit: contain;
+                }
+                ta := TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => { root.copy(i); }
+                    double-clicked => { root.edit(i); }
+                }
+            }
+        }
+    }
+}

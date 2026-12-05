@@ -234,6 +234,8 @@ export component Overlay inherits Window {
                             ti.focus();
                             return;
                         }
+                        // поставленный номер не закрываем превью следующего, пока мышь не сдвинется
+                        if root.tool == 7 { root.hold-x = mx; root.hold-y = my; }
                         root.drawing = true;
                         root.draw-begin(mx, my);
                         return;
@@ -261,7 +263,9 @@ export component Overlay inherits Window {
     }
 
     // «Номер»: кружок со следующей цифрой едет за курсором — видно, что и где поставится
-    if editing && tool == 7 && !picking && !texting && ta.has-hover && inside(mx, my): Rectangle {
+    property <int> hold-x: -1;
+    property <int> hold-y: -1;
+    if editing && tool == 7 && !(mx == hold-x && my == hold-y) && !picking && !texting && ta.has-hover && inside(mx, my): Rectangle {
         property <length> r: (8 + 2 * root.thickness) * 1phx;
         x: (mx + 0.5) * 1phx - r;
         y: (my + 0.5) * 1phx - r;

@@ -41,7 +41,8 @@ fn circle(img: image::RgbaImage, d: u32) -> Option<Pixmap> {
 }
 
 /// Включить камеру; окно у левого нижнего угла области (`at` — левый нижний угол в экранных px).
-pub fn start(id: &str, size: CamSize, scale: f32, at: (i32, i32)) -> Result<Bubble, String> {
+/// Камера не открылась — `on_error` в потоке UI, окно убирается.
+pub fn start(id: &str, size: CamSize, scale: f32, at: (i32, i32), on_error: impl FnOnce(String) + Send + 'static) -> Result<Bubble, String> {
     let d = diameter(size, scale);
     let win = Layered::with("RustShooter.cam", 0, proc_).ok_or("окно камеры не создалось")?;
     let gap = (16.0 * scale) as i32;
@@ -58,11 +59,10 @@ pub fn start(id: &str, size: CamSize, scale: f32, at: (i32, i32)) -> Result<Bubb
             let (x, y) = if r.right - r.left <= 1 { start } else { (r.left, r.top) };
             win.show(x, y, &pm);
         }));
+    }, move |e| {
+        let _ = slint::invoke_from_event_loop(move || { WIN.with(|w| w.borrow_mut().take()); on_error(e); });
     });
-    match cam {
-        Ok(c) => Ok(Bubble { _cam: c }),
-        Err(e) => { WIN.with(|w| w.borrow_mut().take()); Err(e) }
-    }
+    Ok(Bubble { _cam: cam })
 }
 
 impl Drop for Bubble {

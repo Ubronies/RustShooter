@@ -19,7 +19,7 @@ pub fn system_dark() -> bool {
 }
 
 /// Тёмный заголовок окна и подложка Mica (Windows 11; на 10 атрибутов нет — ничего не меняется).
-fn window_chrome(w: &slint::Window, dark: bool) -> bool {
+pub fn window_chrome(w: &slint::Window, dark: bool) -> bool {
     use windows_sys::Win32::Graphics::Dwm::DwmSetWindowAttribute;
     let h = overlay::hwnd_of(w);
     if h == 0 { return false; }
@@ -288,6 +288,9 @@ pub fn setup(w: &SettingsWindow) -> impl Fn() + 'static {
     });
     let ww = w.as_weak();
     cfg.on_refresh_devices(move || { if let Some(w) = ww.upgrade() { refresh_devices(&w.global::<Cfg>(), &flow::settings()); } });
+    cfg.on_find_updates(|| crate::update_ui::check(true));
+    cfg.on_open_url(|u| crate::actions::open(&u));
+    SETTINGS.with(|s| *s.borrow_mut() = Some(w.as_weak()));
     cfg.on_bad_chars(|t| filename::invalid_chars(&t).into_iter().map(|c| format!("{c} ")).collect::<String>().trim_end().into());
 
     let ww = w.as_weak();
@@ -309,6 +312,19 @@ pub fn setup(w: &SettingsWindow) -> impl Fn() + 'static {
 }
 
 thread_local! {
+    static SETTINGS: std::cell::RefCell<Option<slint::Weak<SettingsWindow>>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Строка о проверке обновлений в «О программе». `true` — окно настроек сейчас на экране.
+pub fn set_update_status(text: &str, busy: bool) -> bool {
+    let Some(w) = SETTINGS.with(|s| s.borrow().as_ref().and_then(|w| w.upgrade())) else { return false };
+    let cfg = w.global::<Cfg>();
+    cfg.set_update_status(text.into());
+    cfg.set_update_busy(busy);
+    w.window().is_visible()
+}
+
+thread_local! {
     static PICK: std::cell::RefCell<Option<PickPanel>> = const { std::cell::RefCell::new(None) };
     static PICK_TIMER: slint::Timer = slint::Timer::default();
 }
@@ -319,6 +335,24 @@ fn panel_pos(cur: (i32, i32), size: (i32, i32), mon: rustshooter::capture::Rect)
     let x = (cur.0 - size.0).clamp(mon.left, mon.right - size.0);
     let y = (cur.1 - size.1 - 12).clamp(mon.top, mon.bottom - size.1);
     (x, y)
+}
+
+#[derive(Debug, PartialEq)]
+enum PickTick { Keep, Refocus, Hide }
+
+/// Когда прятать панель у трея: окно только что создано и фокус получает не сразу —
+/// прятать «потерю фокуса», которой ещё не было, нельзя (иначе первый клик по трею ничего не показывает).
+#[derive(Default)]
+struct PickFocus { seen: bool, tries: u32 }
+
+impl PickFocus {
+    fn tick(&mut self, focused: bool) -> PickTick {
+        if focused { self.seen = true; return PickTick::Keep; }
+        if self.seen { return PickTick::Hide; }
+        self.tries += 1;
+        // ~1 с без фокуса — окно так и не стало активным, клик мимо не поймать; прячем
+        if self.tries > 6 { PickTick::Hide } else { PickTick::Refocus }
+    }
 }
 
 pub fn show_pick_panel() {
@@ -333,11 +367,9 @@ pub fn show_pick_panel() {
         let p = PickPanel::new().ok()?;
         p.on_pick(|i| {
             hide_pick_panel();
-            match i {
-                0 => flow::on_action(Action::Region),
-                1 => flow::on_action(Action::Record),
-                _ => flow::on_action(Action::Desktop),
-            }
+            let a = match i { 0 => Action::Region, 1 => Action::Record, _ => Action::Desktop };
+            // панель должна исчезнуть с экрана до снимка, иначе она попадает в кадр
+            slint::Timer::single_shot(std::time::Duration::from_millis(200), move || flow::on_action(a));
         });
         PICK.with(|c| *c.borrow_mut() = Some(p.clone_strong()));
         Some(p)
@@ -347,14 +379,23 @@ pub fn show_pick_panel() {
     // окно создаётся один раз — каждый показ у текущего курсора
     p.window().set_position(slint::PhysicalPosition::new(x, y));
     let _ = p.show();
-    let h = overlay::hwnd_of(p.window());
+    use windows_sys::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, SetForegroundWindow};
     // SAFETY: своё окно — на передний план, чтобы клик мимо снимал с него фокус
-    unsafe { windows_sys::Win32::UI::WindowsAndMessaging::SetForegroundWindow(h as _) };
+    unsafe { SetForegroundWindow(overlay::hwnd_of(p.window()) as _) };
     // фокус ушёл — прячем (у окна Slint нет события «потерял фокус»)
+    let (pw, mut st) = (p.as_weak(), PickFocus::default());
     PICK_TIMER.with(|t| t.start(slint::TimerMode::Repeated, std::time::Duration::from_millis(150), move || {
+        let Some(p) = pw.upgrade() else { return };
+        // окно при первом показе получает hwnd не сразу — берём заново каждый раз
+        let h = overlay::hwnd_of(p.window());
         // SAFETY: без аргументов
-        let fg = unsafe { windows_sys::Win32::UI::WindowsAndMessaging::GetForegroundWindow() } as isize;
-        if fg != h { hide_pick_panel(); }
+        let fg = unsafe { GetForegroundWindow() } as isize;
+        match st.tick(h != 0 && fg == h) {
+            PickTick::Keep => {}
+            // SAFETY: своё окно
+            PickTick::Refocus => unsafe { SetForegroundWindow(h as _); },
+            PickTick::Hide => hide_pick_panel(),
+        }
     }));
 }
 
@@ -376,6 +417,21 @@ mod tests {
         assert_eq!(panel_pos((20, 1060), (300, 80), mon), (0, 968));
         // панель задач сверху — под экраном не уходит вверх
         assert_eq!(panel_pos((1800, 10), (300, 80), mon), (1500, 0));
+    }
+
+    #[test]
+    fn pick_panel_waits_for_focus_before_hiding() {
+        let mut st = PickFocus::default();
+        // только что создано: фокуса ещё нет — не прятать, а просить фокус снова
+        assert_eq!(st.tick(false), PickTick::Refocus);
+        assert_eq!(st.tick(false), PickTick::Refocus);
+        assert_eq!(st.tick(true), PickTick::Keep);
+        // фокус был и ушёл (клик мимо) — прятать
+        assert_eq!(st.tick(false), PickTick::Hide);
+        // фокус так и не пришёл — через несколько попыток всё-таки прятать
+        let mut st = PickFocus::default();
+        let n = (0..20).take_while(|_| st.tick(false) == PickTick::Refocus).count();
+        assert!(n >= 3 && n < 20, "{n}");
     }
 
     #[test]
