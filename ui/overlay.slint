@@ -1,0 +1,488 @@
+// Оверлей выделения: замороженный серый кадр монитора (или всех), крестик, выделение пунктиром.
+// После выделения тот же оверлей становится редактором: панель инструментов у рамки и панель действий сбоку.
+// Все координаты — в пикселях кадра (физических); в логические переводим через 1phx.
+import { Slider } from "std-widgets.slint";
+import { Theme } from "theme.slint";
+
+export struct PxRect { x: int, y: int, w: int, h: int }
+
+// Пунктир: чёрная линия, по ней белые штрихи 4/4 — видно и на светлом, и на тёмном.
+component Dashes inherits Rectangle {
+    in property <bool> vertical;
+    in property <length> len;
+    width: vertical ? 1px : len;
+    height: vertical ? len : 1px;
+    background: black;
+    for i in ceil(len / 8px): Rectangle {
+        x: vertical ? 0 : i * 8px;
+        y: vertical ? i * 8px : 0;
+        width: vertical ? 1px : min(4px, len - i * 8px);
+        height: vertical ? min(4px, len - i * 8px) : 1px;
+        background: white;
+    }
+}
+
+// Маркер рамки. hx/hy: 0 — двигается левый/верхний край, 2 — правый/нижний, 1 — не двигается;
+// hx == 3 — тянется вся рамка (полоса вдоль края, невидимая).
+component Handle inherits Rectangle {
+    in property <int> hx;
+    in property <int> hy;
+    // позиция мыши в пикселях кадра (окно оверлея стоит в начале кадра)
+    callback grab(int, int);
+    callback drag(int, int);
+    callback release();
+    background: hx == 3 ? transparent : white;
+    border-width: hx == 3 ? 0 : 1px;
+    border-color: #1e6fe8;
+    TouchArea {
+        x: hx == 3 ? 0 : -5px;
+        y: hx == 3 ? 0 : -5px;
+        width: parent.width + (hx == 3 ? 0 : 10px);
+        height: parent.height + (hx == 3 ? 0 : 10px);
+        mouse-cursor: hx == 3 ? move : hx == 1 ? ns-resize : hy == 1 ? ew-resize : hx == hy ? nwse-resize : nesw-resize;
+        pointer-event(ev) => {
+            if ev.button != PointerEventButton.left { return; }
+            if ev.kind == PointerEventKind.down {
+                root.grab(floor((self.absolute-position.x + self.mouse-x) / 1phx), floor((self.absolute-position.y + self.mouse-y) / 1phx));
+            } else if ev.kind == PointerEventKind.up { root.release(); }
+        }
+        moved => { root.drag(floor((self.absolute-position.x + self.mouse-x) / 1phx), floor((self.absolute-position.y + self.mouse-y) / 1phx)); }
+    }
+}
+
+// Кнопка панели: иконка, подсказка при наведении, «нажата» для выбранного инструмента.
+component IconButton inherits Rectangle {
+    in property <image> icon;
+    in property <string> tip;
+    in property <bool> checked;
+    // подсказка снизу (верхняя панель) или слева (боковая)
+    in property <bool> tip-left;
+    in property <bool> tip-right;
+    callback clicked();
+    width: 32px;
+    height: 32px;
+    border-radius: Theme.radius-control;
+    background: checked ? Theme.selected : t.pressed ? Theme.subtle-pressed : t.has-hover ? Theme.subtle : transparent;
+    Image { width: 20px; height: 20px; source: icon; colorize: checked ? Theme.accent : Theme.text; }
+    t := TouchArea { clicked => { root.clicked(); } }
+    if t.has-hover && tip != "": Rectangle {
+        x: tip-left ? -self.width - 6px : tip-right ? parent.width + 6px : (parent.width - self.width) / 2;
+        y: tip-left || tip-right ? (parent.height - self.height) / 2 : parent.height + 6px;
+        width: tl.preferred-width + 12px;
+        height: 24px;
+        border-radius: Theme.radius-control;
+        background: Theme.card;
+        border-width: 1px;
+        border-color: Theme.card-stroke;
+        drop-shadow-blur: 6px;
+        drop-shadow-color: Theme.card-shadow;
+        tl := Text { text: tip; color: Theme.text; font-family: Theme.font; font-size: Theme.caption; }
+    }
+}
+
+component Panel inherits Rectangle {
+    background: Theme.card;
+    border-radius: Theme.radius;
+    border-width: 1px;
+    border-color: Theme.card-stroke;
+    drop-shadow-blur: 12px;
+    drop-shadow-color: #00000040;
+}
+
+export component Overlay inherits Window {
+    title: "RustShooter";
+    no-frame: true;
+    always-on-top: true;
+    background: black;
+    forward-focus: keys;
+
+    in property <image> shot;
+    in-out property <PxRect> sel;
+    in-out property <bool> has-sel;
+    // выделение закончено: рамка фиксируется до включения редактора
+    in-out property <bool> done;
+
+    // редактор
+    in property <bool> editing;
+    // кроп с пометками (рисует Rust)
+    in property <image> preview;
+    // есть пометки: рамку больше не двигаем
+    in property <bool> locked;
+    // порядок как у editor::Tool
+    in-out property <int> tool;
+    in-out property <int> thickness: 4;
+    in-out property <color> ink: #e5483b;
+    // какой номер поставит следующий клик инструментом «Номер»
+    in property <int> next-number: 1;
+    // короткое сообщение под инструментами («Текст скопирован»): уведомления Windows поверх полного экрана не видны
+    in property <string> status;
+
+    callback finished(PxRect);
+    // 0 — весь этот экран, 1 — все экраны, 2 — активное окно
+    callback menu(int);
+    callback cancel();
+    // редактор: точки — в пикселях кадра
+    callback draw-begin(int, int);
+    callback draw-move(int, int);
+    callback draw-end();
+    callback put-text(int, int, string);
+    callback undo();
+    // рамку передвинули или растянули (пока нет пометок)
+    callback sel-changed(PxRect);
+    // "deliver", "copy", "save-as", "print", "ocr", "pin", "close"
+    callback act(string);
+    // цвет пикселя кадра — для пипетки
+    pure callback pick(int, int) -> color;
+
+    private property <int> mx: max(0, min(shot.width - 1, floor(ta.mouse-x / 1phx)));
+    private property <int> my: max(0, min(shot.height - 1, floor(ta.mouse-y / 1phx)));
+    private property <bool> dragging;
+    private property <bool> drawing;
+    private property <int> sx;
+    private property <int> sy;
+    // рамка до нового выделения поверх редактора: случайный клик мимо её не теряет
+    private property <PxRect> prev;
+    private property <bool> cut: (has-sel || dragging) && sel.w > 0 && sel.h > 0;
+    private property <bool> handles: editing && !locked && !dragging;
+    // хватание маркера: рамка и мышь на момент нажатия
+    private property <PxRect> g-sel;
+    private property <int> gx;
+    private property <int> gy;
+    private property <bool> texting;
+    private property <int> text-x;
+    private property <int> text-y;
+    private property <bool> colors-open;
+    private property <bool> picking;
+
+    private property <length> sl: sel.x * 1phx;
+    private property <length> st: sel.y * 1phx;
+    private property <length> sr: (sel.x + sel.w) * 1phx;
+    private property <length> sb: (sel.y + sel.h) * 1phx;
+
+    // обе панели жмутся к углу рамки, ближайшему к центру экрана: не разъезжаются и не уходят за край
+    private property <bool> to-right: sl + sr <= root.width;
+    private property <bool> to-bottom: st + sb <= root.height;
+    // не влезли снаружи — встают внутрь рамки
+    private property <bool> side-in: to-right ? sr + 8px + sp.width > root.width : sl - 8px - sp.width < 0;
+    private property <bool> bar-in: to-bottom ? sb + 8px + tb.height > root.height : st - 8px - tb.height < 0;
+
+    pure function inside(x: int, y: int) -> bool { x >= sel.x && x < sel.x + sel.w && y >= sel.y && y < sel.y + sel.h }
+
+    // рамка g-sel после сдвига мыши на (dx, dy) маркером (hx, hy) — см. Handle
+    pure function resized(s: PxRect, hx: int, hy: int, dx0: int, dy0: int) -> PxRect {
+        if hx == 3 {
+            return { x: max(0, min(shot.width - s.w, s.x + dx0)), y: max(0, min(shot.height - s.h, s.y + dy0)), w: s.w, h: s.h };
+        }
+        return {
+            x: max(0, min(s.x + (hx == 0 ? dx0 : 0), s.x + s.w + (hx == 2 ? dx0 : 0))),
+            y: max(0, min(s.y + (hy == 0 ? dy0 : 0), s.y + s.h + (hy == 2 ? dy0 : 0))),
+            w: min(shot.width, max(s.x + (hx == 0 ? dx0 : 0), s.x + s.w + (hx == 2 ? dx0 : 0))) - max(0, min(s.x + (hx == 0 ? dx0 : 0), s.x + s.w + (hx == 2 ? dx0 : 0))),
+            h: min(shot.height, max(s.y + (hy == 0 ? dy0 : 0), s.y + s.h + (hy == 2 ? dy0 : 0))) - max(0, min(s.y + (hy == 0 ? dy0 : 0), s.y + s.h + (hy == 2 ? dy0 : 0))),
+        };
+    }
+
+    function commit-text() {
+        if texting && ti.text != "" { root.put-text(text-x, text-y, ti.text); }
+        texting = false;
+        ti.text = "";
+        keys.focus();
+    }
+
+    // ровно по кадру: окно на 1 px выше монитора (см. overlay.rs)
+    Image { x: 0; y: 0; width: shot.width * 1phx; height: shot.height * 1phx; source: shot; image-fit: fill; }
+    // пометки рисует Rust поверх кропа; без пометок кроп совпадает с кадром
+    if editing && (locked || drawing): Image { x: sl; y: st; width: sel.w * 1phx; height: sel.h * 1phx; source: preview; image-fit: fill; }
+
+    // затемнение 50% сразу на весь экран, кроме выделения
+    Rectangle { x: 0; y: 0; width: 100%; height: cut ? st : root.height; background: #00000080; }
+    if cut: Rectangle { x: 0; y: sb; width: 100%; height: root.height - self.y; background: #00000080; }
+    if cut: Rectangle { x: 0; y: st; width: sl; height: sel.h * 1phx; background: #00000080; }
+    if cut: Rectangle { x: sr; y: st; width: root.width - self.x; height: sel.h * 1phx; background: #00000080; }
+
+    if cut: Dashes { x: sl; y: st - 1px; len: sel.w * 1phx; }
+    if cut: Dashes { x: sl; y: sb; len: sel.w * 1phx; }
+    if cut: Dashes { x: sl - 1px; y: st; vertical: true; len: sel.h * 1phx; }
+    if cut: Dashes { x: sr; y: st; vertical: true; len: sel.h * 1phx; }
+
+    ContextMenuArea {
+        enabled: !editing;
+        Menu {
+            MenuItem { title: "Весь этот экран"; activated => { root.menu(0); } }
+            MenuItem { title: "Все экраны"; activated => { root.menu(1); } }
+            MenuItem { title: "Активное окно"; activated => { root.menu(2); } }
+            MenuSeparator {}
+            MenuItem { title: "Отмена"; activated => { root.cancel(); } }
+        }
+        ta := TouchArea {
+            mouse-cursor: crosshair;
+            enabled: !done || editing;
+            pointer-event(ev) => {
+                if ev.button != PointerEventButton.left { return; }
+                if ev.kind == PointerEventKind.down {
+                    if root.picking {
+                        root.ink = root.pick(mx, my);
+                        root.picking = false;
+                        return;
+                    }
+                    root.colors-open = false;
+                    if root.texting { root.commit-text(); return; }
+                    if root.editing && root.inside(mx, my) {
+                        if root.tool == 6 {
+                            root.text-x = mx; root.text-y = my; root.texting = true;
+                            ti.focus();
+                            return;
+                        }
+                        root.drawing = true;
+                        root.draw-begin(mx, my);
+                        return;
+                    }
+                    if root.editing && root.locked { return; }
+                    root.prev = root.sel;
+                    root.sx = mx; root.sy = my; root.dragging = true; root.has-sel = false;
+                    root.sel = { x: mx, y: my, w: 0, h: 0 };
+                } else if ev.kind == PointerEventKind.up {
+                    if root.drawing { root.drawing = false; root.draw-end(); return; }
+                    if !root.dragging { return; }
+                    root.dragging = false;
+                    // случайный клик без протягивания — не выделение
+                    root.has-sel = root.sel.w >= 4 && root.sel.h >= 4;
+                    if root.editing {
+                        if root.has-sel { root.sel-changed(root.sel); } else { root.sel = root.prev; root.has-sel = true; }
+                    } else if root.has-sel { root.done = true; root.finished(root.sel); }
+                }
+            }
+            moved => {
+                if root.dragging {
+                    root.sel = { x: min(sx, mx), y: min(sy, my), w: abs(mx - sx) + 1, h: abs(my - sy) + 1 };
+                } else if root.drawing { root.draw-move(mx, my); }
+            }
+        }
+    }
+
+    // «Номер»: кружок со следующей цифрой едет за курсором — видно, что и где поставится
+    if editing && tool == 7 && !picking && !texting && ta.has-hover && inside(mx, my): Rectangle {
+        property <length> r: (8 + 2 * root.thickness) * 1phx;
+        x: (mx + 0.5) * 1phx - r;
+        y: (my + 0.5) * 1phx - r;
+        width: 2 * r;
+        height: 2 * r;
+        border-radius: r;
+        background: white;
+        border-width: max(2phx, r * 0.2);
+        border-color: root.ink;
+        // пропорции — как в render.rs; Slint центрирует строку, а цифра у Segoe UI ниже её центра на ~0.064 кегля
+        property <length> fs: r * (root.next-number > 9 ? 0.8 : 1.0);
+        Text {
+            y: (parent.height - self.height) / 2 - parent.fs * 0.064;
+            text: root.next-number;
+            color: root.ink;
+            font-family: "Segoe UI";
+            font-weight: 700;
+            font-size: parent.fs;
+        }
+    }
+
+    // маркеры рамки и полосы для перетаскивания — пока нет пометок
+    for h in (handles ? [
+        { hx: 3, hy: 0, x: sl, y: st - 4px, w: sel.w * 1phx, h: 8px },
+        { hx: 3, hy: 0, x: sl, y: sb - 4px, w: sel.w * 1phx, h: 8px },
+        { hx: 3, hy: 0, x: sl - 4px, y: st, w: 8px, h: sel.h * 1phx },
+        { hx: 3, hy: 0, x: sr - 4px, y: st, w: 8px, h: sel.h * 1phx },
+        { hx: 0, hy: 0, x: sl - 4px, y: st - 4px, w: 8px, h: 8px },
+        { hx: 1, hy: 0, x: (sl + sr) / 2 - 4px, y: st - 4px, w: 8px, h: 8px },
+        { hx: 2, hy: 0, x: sr - 4px, y: st - 4px, w: 8px, h: 8px },
+        { hx: 0, hy: 1, x: sl - 4px, y: (st + sb) / 2 - 4px, w: 8px, h: 8px },
+        { hx: 2, hy: 1, x: sr - 4px, y: (st + sb) / 2 - 4px, w: 8px, h: 8px },
+        { hx: 0, hy: 2, x: sl - 4px, y: sb - 4px, w: 8px, h: 8px },
+        { hx: 1, hy: 2, x: (sl + sr) / 2 - 4px, y: sb - 4px, w: 8px, h: 8px },
+        { hx: 2, hy: 2, x: sr - 4px, y: sb - 4px, w: 8px, h: 8px },
+    ] : []): Handle {
+        x: h.x; y: h.y; width: h.w; height: h.h;
+        hx: h.hx; hy: h.hy;
+        grab(px, py) => { root.g-sel = root.sel; root.gx = px; root.gy = py; }
+        drag(px, py) => { root.sel = root.resized(root.g-sel, self.hx, self.hy, px - root.gx, py - root.gy); }
+        release => {
+            if root.sel.w < 4 || root.sel.h < 4 { root.sel = root.g-sel; }
+            root.sel-changed(root.sel);
+        }
+    }
+
+    keys := FocusScope {
+        x: 0; y: 0; width: 0; height: 0;
+        key-pressed(ev) => {
+            if ev.text == Key.Escape {
+                if root.texting { root.texting = false; ti.text = ""; keys.focus(); return accept; }
+                if root.picking || root.colors-open { root.picking = false; root.colors-open = false; return accept; }
+                root.cancel();
+                return accept;
+            }
+            if ev.text == Key.Return && root.has-sel {
+                if root.editing { root.act("deliver"); } else { root.done = true; root.finished(root.sel); }
+                return accept;
+            }
+            // буквы по раскладке: в русской Ctrl+C приходит как «с»
+            if root.editing && ev.modifiers.control {
+                if ev.text == "c" || ev.text == "C" || ev.text == "с" || ev.text == "С" { root.act("copy"); return accept; }
+                if ev.text == "s" || ev.text == "S" || ev.text == "ы" || ev.text == "Ы" { root.act("save-as"); return accept; }
+                if ev.text == "z" || ev.text == "Z" || ev.text == "я" || ev.text == "Я" { root.undo(); return accept; }
+            }
+            reject
+        }
+        ti := TextInput {
+            x: root.text-x * 1phx;
+            y: root.text-y * 1phx;
+            visible: root.texting;
+            enabled: root.texting;
+            single-line: true;
+            font-family: "Segoe UI";
+            font-size: (10 + 2 * root.thickness) * 1phx;
+            color: root.ink;
+            accepted => { root.commit-text(); }
+        }
+    }
+    if texting: Rectangle {
+        x: ti.x - 2px; y: ti.y - 2px;
+        width: max(ti.preferred-width, 8px) + 4px; height: ti.preferred-height + 4px;
+        border-width: 1px; border-color: white;
+    }
+
+    // инструменты: вдоль горизонтального края рамки; обе панели внутри — отодвигаемся от боковой
+    tb := Panel {
+        visible: editing;
+        width: tbl.preferred-width;
+        height: tbl.preferred-height;
+        private property <length> shift: side-in && bar-in ? sp.width + 12px : 0;
+        x: max(4px, min(to-right ? sr - shift - self.width : sl + shift, root.width - self.width - 4px));
+        y: to-bottom ? (bar-in ? sb - 8px - self.height : sb + 8px) : (bar-in ? st + 8px : st - 8px - self.height);
+        tbl := HorizontalLayout {
+            padding: 4px;
+            spacing: 2px;
+            for t[i] in [
+                { icon: @image-url("icons/arrow.svg"), tip: "Стрелка" },
+                { icon: @image-url("icons/line.svg"), tip: "Линия" },
+                { icon: @image-url("icons/pen.svg"), tip: "Карандаш" },
+                { icon: @image-url("icons/marker.svg"), tip: "Маркер" },
+                { icon: @image-url("icons/rect.svg"), tip: "Прямоугольник" },
+                { icon: @image-url("icons/ellipse.svg"), tip: "Овал" },
+                { icon: @image-url("icons/text.svg"), tip: "Текст" },
+                { icon: @image-url("icons/number.svg"), tip: "Номер" },
+                { icon: @image-url("icons/blur.svg"), tip: "Размытие" },
+            ]: IconButton {
+                icon: t.icon; tip: t.tip; checked: root.tool == i;
+                clicked => { root.commit-text(); root.tool = i; }
+            }
+            Rectangle { width: 1px; background: Theme.separator; }
+            Slider {
+                width: 110px;
+                minimum: 1; maximum: 20; step: 1;
+                value: root.thickness;
+                changed(v) => { root.thickness = round(v); }
+            }
+            Text {
+                width: 22px; vertical-alignment: center; horizontal-alignment: center;
+                text: root.thickness; color: Theme.secondary; font-family: Theme.font; font-size: Theme.caption;
+            }
+            Rectangle {
+                width: 32px;
+                border-radius: Theme.radius-control;
+                background: cta.has-hover ? Theme.subtle : transparent;
+                Rectangle { width: 18px; height: 18px; border-radius: 9px; background: root.ink; border-width: 1px; border-color: Theme.control-stroke; }
+                cta := TouchArea { clicked => { root.colors-open = !root.colors-open; } }
+            }
+            Rectangle { width: 1px; background: Theme.separator; }
+            IconButton { icon: @image-url("icons/undo.svg"); tip: "Отменить (Ctrl+Z)"; clicked => { root.undo(); } }
+        }
+    }
+
+    if editing && status != "": Panel {
+        x: tb.x;
+        y: tb.y + tb.height + 4px + self.height <= root.height ? tb.y + tb.height + 4px : tb.y - self.height - 4px;
+        width: stt.preferred-width + 24px;
+        height: 32px;
+        stt := Text { text: root.status; color: Theme.text; font-family: Theme.font; font-size: Theme.body; }
+    }
+
+    // готовые цвета и пипетка
+    if editing && colors-open: Panel {
+        x: min(tb.x + tb.width - self.width, root.width - self.width - 4px);
+        y: tb.y + tb.height + 4px + self.height <= root.height ? tb.y + tb.height + 4px : tb.y - self.height - 4px;
+        width: cl.preferred-width;
+        height: cl.preferred-height;
+        cl := HorizontalLayout {
+            padding: 6px;
+            spacing: 4px;
+            for c in [#e5483b, #f59e0b, #facc15, #22c55e, #3b82f6, #a855f7, #000000, #ffffff]: Rectangle {
+                width: 28px; height: 28px;
+                border-radius: Theme.radius-control;
+                background: sw.has-hover ? Theme.subtle : transparent;
+                Rectangle {
+                    width: 20px; height: 20px; border-radius: 10px; background: c;
+                    border-width: root.ink == c ? 2px : 1px;
+                    border-color: root.ink == c ? Theme.accent : Theme.control-stroke;
+                }
+                sw := TouchArea { clicked => { root.ink = c; root.colors-open = false; } }
+            }
+            Rectangle { width: 1px; background: Theme.separator; }
+            IconButton {
+                icon: @image-url("icons/dropper.svg"); tip: "Цвет с экрана";
+                clicked => { root.colors-open = false; root.picking = true; }
+            }
+        }
+    }
+
+    // действия: вдоль вертикального края рамки, у того же угла
+    sp := Panel {
+        visible: editing;
+        width: sbl.preferred-width;
+        height: sbl.preferred-height;
+        x: to-right ? (side-in ? sr - 8px - self.width : sr + 8px) : (side-in ? sl + 8px : sl - 8px - self.width);
+        y: max(4px, min(to-bottom ? sb - self.height : st, root.height - self.height - 4px));
+        sbl := VerticalLayout {
+            padding: 4px;
+            spacing: 2px;
+            for a in [
+                { id: "deliver", icon: @image-url("icons/check.svg"), tip: "Готово (Enter)" },
+                { id: "copy", icon: @image-url("icons/copy.svg"), tip: "Копировать (Ctrl+C)" },
+                { id: "save-as", icon: @image-url("icons/save.svg"), tip: "Сохранить как (Ctrl+S)" },
+                { id: "ocr", icon: @image-url("icons/ocr.svg"), tip: "Распознать текст" },
+                { id: "pin", icon: @image-url("icons/pin.svg"), tip: "Закрепить поверх окон" },
+                { id: "print", icon: @image-url("icons/print.svg"), tip: "Печать" },
+                { id: "close", icon: @image-url("icons/close.svg"), tip: "Закрыть (Esc)" },
+            ]: IconButton {
+                icon: a.icon; tip: a.tip; tip-left: root.to-right; tip-right: !root.to-right;
+                clicked => { root.commit-text(); root.act(a.id); }
+            }
+        }
+    }
+
+    // пипетка: лупа 8× (15×15 пикселей кадра в квадрате 120×120) рядом с курсором
+    if picking: Panel {
+        x: ta.mouse-x + 24px + self.width <= root.width ? ta.mouse-x + 24px : ta.mouse-x - 24px - self.width;
+        y: ta.mouse-y + 24px + self.height <= root.height ? ta.mouse-y + 24px : ta.mouse-y - 24px - self.height;
+        width: 128px;
+        height: 152px;
+        clip: true;
+        Image {
+            x: 4px; y: 4px; width: 120px; height: 120px;
+            source: shot;
+            source-clip-x: max(0, min(shot.width - 15, mx - 7));
+            source-clip-y: max(0, min(shot.height - 15, my - 7));
+            source-clip-width: 15;
+            source-clip-height: 15;
+            image-rendering: pixelated;
+        }
+        Rectangle {
+            x: 4px + (mx - max(0, min(shot.width - 15, mx - 7))) * 8px;
+            y: 4px + (my - max(0, min(shot.height - 15, my - 7))) * 8px;
+            width: 8px; height: 8px; border-width: 1px; border-color: white;
+        }
+        Rectangle {
+            x: 8px; y: 130px; width: 16px; height: 16px; border-radius: 3px;
+            background: root.pick(mx, my); border-width: 1px; border-color: Theme.control-stroke;
+        }
+        Text {
+            x: 30px; y: 128px; height: 20px; vertical-alignment: center;
+            text: "Клик — взять цвет"; color: Theme.secondary; font-family: Theme.font; font-size: Theme.caption;
+        }
+    }
+}

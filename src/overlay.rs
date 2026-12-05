@@ -1,0 +1,223 @@
+//! Оверлей выделения поверх замороженного кадра. Region — только монитор под курсором,
+//! остальные мониторы живут своей жизнью; Desktop — одно окно на все мониторы.
+use crate::{Overlay, PxRect};
+use rustshooter::capture::{self, Rect, Shot};
+use rustshooter::settings::Settings;
+use slint::{ComponentHandle, Image, PhysicalPosition, PhysicalSize, Rgba8Pixel, SharedPixelBuffer};
+use std::cell::RefCell;
+use std::rc::Rc;
+
+pub enum Mode { Region, Monitor, Desktop, Window }
+
+pub enum Outcome {
+    /// `rect` — (x, y, w, h) в пикселях `shot`.
+    Selected { shot: Shot, rect: (u32, u32, u32, u32), title: String },
+    Cancelled,
+}
+
+type Done = Rc<RefCell<Option<Box<dyn FnOnce(Outcome)>>>>;
+
+thread_local! {
+    /// Куда поставить следующее создаваемое окно (физ. пиксели): берёт ловушка `window_attributes`.
+    static PLACE: std::cell::Cell<Option<(i32, i32, u32, u32)>> = const { std::cell::Cell::new(None) };
+    /// Окно оверлея одно на всю программу: создаётся при запуске (`prewarm`) и дальше только прячется
+    /// и показывается — новое окно Windows показывает с анимацией «выпрыгивания» и создаёт заметно дольше.
+    static WIN: RefCell<Option<Overlay>> = const { RefCell::new(None) };
+}
+
+/// Ловушка Slint на создание окна: оверлей сразу рождается на своём месте и своего размера,
+/// без кадра «стандартное окно → прыжок на весь экран».
+pub fn window_attributes(a: slint::winit_030::winit::window::WindowAttributes) -> slint::winit_030::winit::window::WindowAttributes {
+    use slint::winit_030::winit::{dpi, platform::windows::WindowAttributesExtWindows};
+    match PLACE.with(|p| p.take()) {
+        Some((x, y, w, h)) => a.with_position(dpi::PhysicalPosition::new(x, y)).with_inner_size(dpi::PhysicalSize::new(w, h))
+            .with_decorations(false).with_skip_taskbar(true),
+        None => a,
+    }
+}
+
+/// HWND окна Slint (0, пока winit-окно не создано).
+pub fn hwnd_of(w: &slint::Window) -> isize {
+    use slint::winit_030::WinitWindowAccessor;
+    use slint::winit_030::winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    w.with_winit_window(|w| match w.window_handle().map(|h| h.as_raw()) {
+        Ok(RawWindowHandle::Win32(h)) => h.hwnd.get(),
+        _ => 0,
+    }).unwrap_or(0)
+}
+
+/// Выключить окну анимацию появления/скрытия (DWM).
+fn no_transitions(ui: &Overlay) {
+    let h = hwnd_of(ui.window());
+    if h == 0 { return; }
+    let on: i32 = 1;
+    // SAFETY: hwnd живой (окно winit), атрибут — BOOL, 4 байта
+    unsafe {
+        windows_sys::Win32::Graphics::Dwm::DwmSetWindowAttribute(
+            h as _, windows_sys::Win32::Graphics::Dwm::DWMWA_TRANSITIONS_FORCEDISABLED as u32, (&on as *const i32).cast(), 4)
+    };
+}
+
+fn window() -> Overlay {
+    if let Some(w) = WIN.with(|w| w.borrow().as_ref().map(|w| w.clone_strong())) { return w; }
+    // создаём за экраном и сразу прячем: окно появилось, анимацию ему выключили, дальше показываем без неё
+    PLACE.with(|p| p.set(Some((-32000, -32000, 1, 1))));
+    let ui = Overlay::new().expect("окно оверлея");
+    let _ = ui.show();
+    PLACE.with(|p| p.set(None));
+    // окно winit появляется только после запуска цикла событий — анимацию выключаем чуть позже
+    let weak = ui.as_weak();
+    slint::Timer::single_shot(std::time::Duration::from_millis(100), move || {
+        if let Some(ui) = weak.upgrade() { no_transitions(&ui); let _ = ui.hide(); }
+    });
+    WIN.with(|w| *w.borrow_mut() = Some(ui.clone_strong()));
+    ui
+}
+
+/// Создать окно оверлея заранее, при запуске программы.
+pub fn prewarm() { let _ = window(); }
+
+/// Оверлей сейчас на экране.
+pub fn is_open() -> bool { WIN.with(|w| w.borrow().as_ref().is_some_and(|w| w.window().is_visible())) }
+
+/// Закрыть оверлей. Окно не уничтожаем, а прячем; кадр стираем, чтобы при следующем показе
+/// не мелькнул старый снимок.
+pub fn close() {
+    let Some(ui) = WIN.with(|w| w.borrow().as_ref().map(|w| w.clone_strong())) else { return };
+    let _ = ui.hide();
+    ui.set_shot(Image::default());
+}
+
+fn finish(done: &Done, o: Outcome) {
+    if let Some(f) = done.borrow_mut().take() { f(o); }
+}
+
+/// Пересечение окна с кадром, в пикселях кадра.
+fn to_local(r: Rect, shot: &Shot) -> Option<(u32, u32, u32, u32)> {
+    let (ox, oy) = shot.origin;
+    let x0 = (r.left - ox).clamp(0, shot.image.width() as i32);
+    let y0 = (r.top - oy).clamp(0, shot.image.height() as i32);
+    let x1 = (r.right - ox).clamp(0, shot.image.width() as i32);
+    let y1 = (r.bottom - oy).clamp(0, shot.image.height() as i32);
+    (x1 > x0 && y1 > y0).then(|| (x0 as u32, y0 as u32, (x1 - x0) as u32, (y1 - y0) as u32))
+}
+
+pub fn open(mode: Mode, settings: &Settings, done: impl FnOnce(Outcome) + 'static) {
+    open_with(mode, settings, Rc::new(RefCell::new(Some(Box::new(done)))));
+}
+
+fn open_with(mode: Mode, settings: &Settings, done: Done) {
+    close();
+    let cursor = settings.show_cursor;
+    // активное окно запоминаем до того, как оверлей сам станет активным
+    let fg = capture::foreground_window_rect();
+    let grabbed = match mode {
+        Mode::Region | Mode::Monitor => { let m = capture::monitor_under_cursor(); capture::grab_monitor(&m, cursor).map(|s| (s, Some(m))) }
+        Mode::Desktop | Mode::Window => capture::grab_all(cursor).map(|s| (s, None)),
+    };
+    let (shot, mon) = match grabbed {
+        Ok(v) => v,
+        Err(e) => { crate::tray::toast("RustShooter", &format!("Не удалось снять экран: {e}")); return finish(&done, Outcome::Cancelled); }
+    };
+    let (w, h) = (shot.image.width(), shot.image.height());
+    match mode {
+        Mode::Monitor => return finish(&done, Outcome::Selected { rect: (0, 0, w, h), shot, title: String::new() }),
+        Mode::Window => {
+            return match fg.as_ref().and_then(|(r, t)| to_local(*r, &shot).map(|rc| (rc, t.clone()))) {
+                Some((rect, title)) => finish(&done, Outcome::Selected { shot, rect, title }),
+                None => finish(&done, Outcome::Cancelled),
+            };
+        }
+        Mode::Region | Mode::Desktop => {}
+    }
+
+
+    let ui = prepare(&shot);
+
+    if settings.remember_area {
+        let dev = mon.as_ref().map(|m| m.device.as_str()).unwrap_or("*");
+        if let Some(a) = settings.last_area.as_ref().filter(|a| a.monitor == dev).and_then(|a| a.clamp_to(w, h)) {
+            ui.set_sel(PxRect { x: a.x, y: a.y, w: a.w as i32, h: a.h as i32 });
+            ui.set_has_sel(true);
+        }
+    }
+
+    let shot = Rc::new(RefCell::new(Some(shot)));
+    {
+        let (done, shot) = (done.clone(), shot.clone());
+        ui.on_finished(move |r| {
+            let Some(s) = shot.borrow_mut().take() else { return };
+            finish(&done, Outcome::Selected { shot: s, rect: (r.x as u32, r.y as u32, r.w as u32, r.h as u32), title: String::new() });
+        });
+    }
+    {
+        let done = done.clone();
+        ui.on_cancel(move || { close(); finish(&done, Outcome::Cancelled); });
+    }
+    {
+        let (done, settings, shot) = (done.clone(), settings.clone(), shot.clone());
+        ui.on_menu(move |i| {
+            let Some(s) = shot.borrow_mut().take() else { return };
+            let full = (0, 0, s.image.width(), s.image.height());
+            match i {
+                0 => finish(&done, Outcome::Selected { shot: s, rect: full, title: String::new() }),
+                1 => {
+                    // done ещё не вызван — передаём его новому оверлею на все экраны. Не отсюда же:
+                    // open_with переназначает on_menu, а Slint падает, если обработчик меняют, пока он работает
+                    let (settings, done) = (settings.clone(), done.clone());
+                    slint::Timer::single_shot(std::time::Duration::ZERO, move || open_with(Mode::Desktop, &settings, done));
+                }
+                _ => match fg.as_ref().and_then(|(r, t)| to_local(*r, &s).map(|rc| (rc, t.clone()))) {
+                    Some((rect, title)) => finish(&done, Outcome::Selected { shot: s, rect, title }),
+                    None => { close(); finish(&done, Outcome::Cancelled); }
+                },
+            }
+        });
+    }
+
+    reveal(&ui);
+}
+
+/// Окно оверлея с кадром, сброшенное в начальное состояние и поставленное на место кадра (пока спрятано).
+pub fn prepare(shot: &Shot) -> Overlay {
+    let (w, h) = (shot.image.width(), shot.image.height());
+    let ui = window();
+    ui.global::<crate::Theme>().set_dark(crate::settings_ui::system_dark());
+    ui.set_done(false);
+    ui.set_has_sel(false);
+    ui.set_editing(false);
+    ui.set_status("".into());
+    ui.set_locked(false);
+    ui.set_sel(PxRect { x: 0, y: 0, w: 0, h: 0 });
+    let buf = SharedPixelBuffer::<Rgba8Pixel>::clone_from_slice(shot.image.as_raw(), w, h);
+    ui.set_shot(Image::from_rgba8(buf));
+    // окно ровно на прямоугольник кадра; на 1 px выше монитора: окно ровно во весь экран драйвер
+    // (NVIDIA/OpenGL) считает полноэкранной игрой — монитор мигает и выключается HDR
+    ui.window().set_position(PhysicalPosition::new(shot.origin.0, shot.origin.1));
+    ui.window().set_size(PhysicalSize::new(w, h + 1));
+    ui
+}
+
+/// Показать подготовленный оверлей без анимации.
+pub fn reveal(ui: &Overlay) {
+    if let Err(e) = ui.show() { crate::tray::toast("RustShooter", &format!("Оверлей не открылся: {e}")); }
+    no_transitions(ui); // на случай, если оверлей открыли раньше, чем сработал таймер из window()
+}
+
+/// Следующее создаваемое окно (закреплённый снимок) родится здесь и такого размера.
+pub fn place_next(x: i32, y: i32, w: u32, h: u32) { PLACE.with(|p| p.set(Some((x, y, w, h)))); }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn shot(ox: i32, oy: i32, w: u32, h: u32) -> Shot { Shot { image: image::RgbaImage::new(w, h), origin: (ox, oy) } }
+
+    #[test]
+    fn window_rect_clipped_to_shot() {
+        let s = shot(-2560, 0, 2560, 1440);
+        let r = Rect { left: -100, top: 100, right: 300, bottom: 200 };
+        assert_eq!(to_local(r, &s), Some((2460, 100, 100, 100)));
+        assert_eq!(to_local(Rect { left: 10, top: 0, right: 20, bottom: 10 }, &s), None);
+    }
+}

@@ -1,0 +1,314 @@
+//! Окно настроек и панель у трея: значения туда-обратно, запись сочетаний, папка, тема по системе.
+use crate::{flow, overlay, tray, Cfg, PickPanel, SettingsWindow, Theme};
+use rustshooter::filename::{self, NameCtx, PRESETS};
+use rustshooter::hotkeys::{self, Action};
+use rustshooter::settings::{Hotkeys, ImageFormat, Settings, TrayClick};
+use rustshooter::winsys;
+use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
+use std::path::PathBuf;
+
+/// Тёмная тема приложений в Windows (Параметры → Персонализация → Цвета).
+pub fn system_dark() -> bool {
+    use windows_sys::Win32::System::Registry::{RegGetValueW, HKEY_CURRENT_USER, RRF_RT_REG_DWORD};
+    let w = |s: &str| s.encode_utf16().chain([0]).collect::<Vec<u16>>();
+    let (key, name) = (w(r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize"), w("AppsUseLightTheme"));
+    let (mut light, mut size) = (1u32, 4u32);
+    // SAFETY: строки с NUL, выход — DWORD на 4 байта
+    unsafe { RegGetValueW(HKEY_CURRENT_USER, key.as_ptr(), name.as_ptr(), RRF_RT_REG_DWORD, std::ptr::null_mut(), (&mut light as *mut u32).cast(), &mut size) };
+    light == 0
+}
+
+/// Тёмный заголовок окна и подложка Mica (Windows 11; на 10 атрибутов нет — ничего не меняется).
+fn window_chrome(w: &slint::Window, dark: bool) -> bool {
+    use windows_sys::Win32::Graphics::Dwm::DwmSetWindowAttribute;
+    let h = overlay::hwnd_of(w);
+    if h == 0 { return false; }
+    let (dark, mica) = (dark as i32, 2i32);
+    // SAFETY: hwnd живой; DWMWA_USE_IMMERSIVE_DARK_MODE = 20, DWMWA_SYSTEMBACKDROP_TYPE = 38 (2 — Mica), значения по 4 байта
+    unsafe {
+        DwmSetWindowAttribute(h as _, 20, (&dark as *const i32).cast(), 4);
+        DwmSetWindowAttribute(h as _, 38, (&mica as *const i32).cast(), 4) == 0
+    }
+}
+
+fn hotkey_list(h: &Hotkeys) -> [String; 7] {
+    [h.region.clone(), h.window.clone(), h.monitor.clone(), h.desktop.clone(), h.record.clone(), h.pause.clone(), h.draw.clone()]
+}
+
+fn hotkey_slot(h: &mut Hotkeys, i: usize) -> &mut String {
+    match i { 0 => &mut h.region, 1 => &mut h.window, 2 => &mut h.monitor, 3 => &mut h.desktop, 4 => &mut h.record, 5 => &mut h.pause, _ => &mut h.draw }
+}
+
+fn strings(v: impl IntoIterator<Item = String>) -> ModelRc<SharedString> {
+    ModelRc::new(VecModel::from(v.into_iter().map(SharedString::from).collect::<Vec<_>>()))
+}
+
+/// Клавиша Slint (текст события) → виртуальный код Windows. Русские буквы — по месту на клавиатуре.
+fn vk_of(text: &str) -> Option<u32> {
+    let mut cs = text.chars();
+    let c = cs.next()?;
+    if cs.next().is_some() { return None; }
+    const RU: &str = "йцукенгшщзфывапролдячсмить";
+    const EN: &str = "qwertyuiopasdfghjklzxcvbnm";
+    let c = match RU.chars().position(|r| r == c.to_lowercase().next().unwrap_or(c)) { Some(i) => EN.as_bytes()[i] as char, None => c };
+    Some(match c {
+        'a'..='z' => c.to_ascii_uppercase() as u32,
+        'A'..='Z' | '0'..='9' => c as u32,
+        ' ' => 0x20,
+        '\u{7f}' => 0x2E,
+        '\u{F704}'..='\u{F71B}' => 0x70 + (c as u32 - 0xF704),
+        '\u{F727}' => 0x2D,
+        '\u{F729}' => 0x24,
+        '\u{F72B}' => 0x23,
+        '\u{F72C}' => 0x21,
+        '\u{F72D}' => 0x22,
+        '\u{F730}' => 0x13,
+        '\u{F731}' => 0x2C,
+        _ => return None,
+    })
+}
+
+fn preview(template: &str) -> String {
+    let ctx = NameCtx { now: chrono::Local::now().naive_local(), counter: 1, window_title: "Блокнот" };
+    format!("{}.{}", filename::render(template, &ctx), rustshooter::output::ext(flow::settings().format))
+}
+
+/// Все значения настроек — в окно.
+fn fill(cfg: &Cfg, s: &Settings) {
+    cfg.set_silent(s.silent);
+    cfg.set_silent_auto(s.silent_auto_fullscreen);
+    cfg.set_autostart(s.autostart);
+    cfg.set_check_updates(s.check_updates);
+    cfg.set_tray_click(match s.tray_click { TrayClick::ShowPanel => 0, TrayClick::Region => 1, TrayClick::Video => 2 });
+    cfg.set_hotkeys(strings(hotkey_list(&s.hotkeys)));
+    cfg.set_mouse_shot(s.mouse_both_screenshot);
+    cfg.set_mouse_video(s.mouse_both_video);
+    cfg.set_also_save(s.also_save_file);
+    cfg.set_shots_dir(s.shots_dir.to_string_lossy().as_ref().into());
+    cfg.set_shot_name(s.shot_name.as_str().into());
+    cfg.set_format(match s.format { ImageFormat::Png => 0, ImageFormat::Jpeg => 1, ImageFormat::Webp => 2 });
+    cfg.set_jpeg_quality(s.jpeg_quality as i32);
+    cfg.set_always_editor(s.always_editor);
+    cfg.set_remember_area(s.remember_area);
+    cfg.set_show_cursor(s.show_cursor);
+}
+
+/// Простые поля (галочки, списки) из окна — в настройки.
+fn read(cfg: &Cfg, s: &mut Settings) {
+    s.silent = cfg.get_silent();
+    s.silent_auto_fullscreen = cfg.get_silent_auto();
+    s.autostart = cfg.get_autostart();
+    s.check_updates = cfg.get_check_updates();
+    s.tray_click = [TrayClick::ShowPanel, TrayClick::Region, TrayClick::Video][cfg.get_tray_click().clamp(0, 2) as usize];
+    s.mouse_both_screenshot = cfg.get_mouse_shot();
+    s.mouse_both_video = cfg.get_mouse_video();
+    s.also_save_file = cfg.get_also_save();
+    s.format = [ImageFormat::Png, ImageFormat::Jpeg, ImageFormat::Webp][cfg.get_format().clamp(0, 2) as usize];
+    s.jpeg_quality = cfg.get_jpeg_quality().clamp(50, 100) as u8;
+    s.always_editor = cfg.get_always_editor();
+    s.remember_area = cfg.get_remember_area();
+    s.show_cursor = cfg.get_show_cursor();
+}
+
+/// Зарегистрировать хоткеи из текущих настроек; ошибки — под полями.
+fn apply_hotkeys(cfg: &Cfg) {
+    let s = flow::settings();
+    let res = crate::apply_hotkeys(&s);
+    let order = [Action::Region, Action::Window, Action::Monitor, Action::Desktop, Action::Record, Action::Pause, Action::Draw];
+    cfg.set_hotkey_errors(strings(order.iter().map(|a| {
+        res.iter().find(|(x, _)| x == a).and_then(|(_, r)| r.as_ref().err().cloned()).unwrap_or_default()
+    })));
+}
+
+fn pick_folder(owner: isize, start: &std::path::Path) -> Option<PathBuf> {
+    use windows::Win32::Foundation::HWND;
+    use windows::Win32::System::Com::*;
+    use windows::Win32::UI::Shell::*;
+    // SAFETY: обычная последовательность COM-диалога выбора папки на UI-потоке
+    unsafe {
+        let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+        let d: IFileOpenDialog = CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER).ok()?;
+        d.SetOptions(d.GetOptions().ok()? | FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM).ok()?;
+        if let Ok(item) = SHCreateItemFromParsingName::<_, _, IShellItem>(&windows::core::HSTRING::from(start.as_os_str()), None) {
+            let _ = d.SetFolder(&item);
+        }
+        d.Show(Some(HWND(owner as _))).ok()?;
+        let p = d.GetResult().ok()?.GetDisplayName(SIGDN_FILESYSPATH).ok()?;
+        let s = p.to_string().ok();
+        CoTaskMemFree(Some(p.0 as _));
+        s.map(PathBuf::from)
+    }
+}
+
+/// Подключить окно настроек. Возвращает функцию «показать окно».
+pub fn setup(w: &SettingsWindow) -> impl Fn() + 'static {
+    let cfg = w.global::<Cfg>();
+    cfg.set_version(env!("CARGO_PKG_VERSION").into());
+    cfg.set_preset_names(strings(PRESETS.iter().map(|(n, t)| format!("{n} — {}", preview(t)))));
+    cfg.set_preset_templates(strings(PRESETS.iter().map(|(_, t)| t.to_string())));
+    fill(&cfg, &flow::settings());
+    apply_hotkeys(&cfg);
+
+    let ww = w.as_weak();
+    cfg.on_changed(move || {
+        let Some(w) = ww.upgrade() else { return };
+        let cfg = w.global::<Cfg>();
+        let before = flow::settings();
+        flow::update(|s| read(&cfg, s));
+        let now = flow::settings();
+        if now.autostart != before.autostart {
+            if let Err(e) = winsys::set_autostart(now.autostart) { tray::toast("RustShooter", &format!("Автозапуск: {e}")); }
+        }
+        if now.silent != before.silent { tray::set_silent(now.silent); }
+        if (now.mouse_both_screenshot, now.mouse_both_video) != (before.mouse_both_screenshot, before.mouse_both_video) { apply_hotkeys(&cfg); }
+    });
+    cfg.on_record_start(|_| hotkeys::unregister_all());
+    let ww = w.as_weak();
+    cfg.on_record_stop(move || { if let Some(w) = ww.upgrade() { apply_hotkeys(&w.global::<Cfg>()); } });
+    let ww = w.as_weak();
+    cfg.on_record_key(move |i, text, ctrl, alt, shift, win| {
+        let Some(w) = ww.upgrade() else { return };
+        use windows_sys::Win32::UI::Input::KeyboardAndMouse::{MOD_ALT, MOD_CONTROL, MOD_SHIFT, MOD_WIN};
+        let mods = if ctrl { MOD_CONTROL } else { 0 } | if alt { MOD_ALT } else { 0 } | if shift { MOD_SHIFT } else { 0 } | if win { MOD_WIN } else { 0 };
+        // одиночный модификатор — ждём настоящую клавишу
+        let Some(c) = vk_of(&text).and_then(|vk| hotkeys::from_key_event(mods, vk)) else { return };
+        flow::update(|s| *hotkey_slot(&mut s.hotkeys, i as usize) = hotkeys::format(&c));
+        let cfg = w.global::<Cfg>();
+        cfg.set_hotkeys(strings(hotkey_list(&flow::settings().hotkeys)));
+        cfg.set_recording(-1);
+        apply_hotkeys(&cfg);
+    });
+    let ww = w.as_weak();
+    cfg.on_clear_hotkey(move |i| {
+        let Some(w) = ww.upgrade() else { return };
+        flow::update(|s| hotkey_slot(&mut s.hotkeys, i as usize).clear());
+        let cfg = w.global::<Cfg>();
+        cfg.set_hotkeys(strings(hotkey_list(&flow::settings().hotkeys)));
+        apply_hotkeys(&cfg);
+    });
+    let ww = w.as_weak();
+    cfg.on_browse_folder(move || {
+        let Some(w) = ww.upgrade() else { return };
+        if let Some(p) = pick_folder(overlay::hwnd_of(w.window()), &flow::settings().shots_dir) {
+            flow::update(|s| s.shots_dir = p.clone());
+            w.global::<Cfg>().set_shots_dir(p.to_string_lossy().as_ref().into());
+        }
+    });
+    let ww = w.as_weak();
+    cfg.on_disable_snipping(move || {
+        let Some(w) = ww.upgrade() else { return };
+        match winsys::disable_snipping_prtscr() {
+            Ok(()) => { w.global::<Cfg>().set_prtscr_relogin(true); apply_hotkeys(&w.global::<Cfg>()); }
+            Err(e) => tray::toast("RustShooter", &format!("Не получилось: {e}")),
+        }
+    });
+    let ww = w.as_weak();
+    cfg.on_set_name(move |t| {
+        flow::update(|s| s.shot_name = t.to_string());
+        if let Some(w) = ww.upgrade() { w.global::<Cfg>().set_shot_name(t); }
+    });
+    cfg.on_preview_name(|t| preview(&t).into());
+    cfg.on_bad_chars(|t| filename::invalid_chars(&t).into_iter().map(|c| format!("{c} ")).collect::<String>().trim_end().into());
+
+    let ww = w.as_weak();
+    move || {
+        let Some(w) = ww.upgrade() else { return };
+        let dark = system_dark();
+        w.global::<Theme>().set_dark(dark);
+        let cfg = w.global::<Cfg>();
+        fill(&cfg, &flow::settings());
+        cfg.set_prtscr_taken(winsys::snipping_prtscr_enabled() || cfg.get_prtscr_relogin());
+        let _ = w.show();
+        w.set_mica(window_chrome(w.window(), dark));
+        let _ = w.window().set_minimized(false);
+    }
+}
+
+thread_local! {
+    static PICK: std::cell::RefCell<Option<PickPanel>> = const { std::cell::RefCell::new(None) };
+    static PICK_TIMER: slint::Timer = slint::Timer::default();
+}
+
+/// Панель «Скриншот / Видео / Все экраны» у курсора (клик по трею). Закрывается, когда теряет фокус.
+/// Над курсором (трей обычно внизу), правым краем к курсору, целиком на мониторе.
+fn panel_pos(cur: (i32, i32), size: (i32, i32), mon: rustshooter::capture::Rect) -> (i32, i32) {
+    let x = (cur.0 - size.0).clamp(mon.left, mon.right - size.0);
+    let y = (cur.1 - size.1 - 12).clamp(mon.top, mon.bottom - size.1);
+    (x, y)
+}
+
+pub fn show_pick_panel() {
+    let mut pt = windows_sys::Win32::Foundation::POINT { x: 0, y: 0 };
+    // SAFETY: выходная структура
+    unsafe { windows_sys::Win32::UI::WindowsAndMessaging::GetCursorPos(&mut pt) };
+    let m = rustshooter::capture::monitor_under_cursor();
+    let (w, h) = (((3.0 * 96.0 + 2.0 * 6.0 + 16.0) * m.scale) as i32, ((72.0 + 16.0) * m.scale) as i32);
+    let (x, y) = panel_pos((pt.x, pt.y), (w, h), m.rect);
+    let p = PICK.with(|p| p.borrow().as_ref().map(|p| p.clone_strong())).or_else(|| {
+        overlay::place_next(x, y, w as u32, h as u32);
+        let p = PickPanel::new().ok()?;
+        p.on_pick(|i| {
+            hide_pick_panel();
+            match i {
+                0 => flow::on_action(Action::Region),
+                1 => tray::toast("RustShooter", "Запись видео будет в следующей версии"),
+                _ => flow::on_action(Action::Desktop),
+            }
+        });
+        PICK.with(|c| *c.borrow_mut() = Some(p.clone_strong()));
+        Some(p)
+    });
+    let Some(p) = p else { return };
+    p.global::<Theme>().set_dark(system_dark());
+    // окно создаётся один раз — каждый показ у текущего курсора
+    p.window().set_position(slint::PhysicalPosition::new(x, y));
+    let _ = p.show();
+    let h = overlay::hwnd_of(p.window());
+    // SAFETY: своё окно — на передний план, чтобы клик мимо снимал с него фокус
+    unsafe { windows_sys::Win32::UI::WindowsAndMessaging::SetForegroundWindow(h as _) };
+    // фокус ушёл — прячем (у окна Slint нет события «потерял фокус»)
+    PICK_TIMER.with(|t| t.start(slint::TimerMode::Repeated, std::time::Duration::from_millis(150), move || {
+        // SAFETY: без аргументов
+        let fg = unsafe { windows_sys::Win32::UI::WindowsAndMessaging::GetForegroundWindow() } as isize;
+        if fg != h { hide_pick_panel(); }
+    }));
+}
+
+fn hide_pick_panel() {
+    PICK_TIMER.with(|t| t.stop());
+    PICK.with(|p| if let Some(p) = p.borrow().as_ref() { let _ = p.hide(); });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pick_panel_stays_on_monitor() {
+        let mon = rustshooter::capture::Rect { left: 0, top: 0, right: 1920, bottom: 1080 };
+        // обычный трей справа внизу — над курсором, правым краем к курсору
+        assert_eq!(panel_pos((1800, 1060), (300, 80), mon), (1500, 968));
+        // панель задач слева — не вылезает влево
+        assert_eq!(panel_pos((20, 1060), (300, 80), mon), (0, 968));
+        // панель задач сверху — под экраном не уходит вверх
+        assert_eq!(panel_pos((1800, 10), (300, 80), mon), (1500, 0));
+    }
+
+    #[test]
+    fn keys_to_vk() {
+        assert_eq!(vk_of("d"), Some(0x44));
+        assert_eq!(vk_of("в"), Some(0x44), "русская раскладка: «в» на месте D");
+        assert_eq!(vk_of("7"), Some(0x37));
+        assert_eq!(vk_of("\u{F731}"), Some(0x2C), "PrtScr");
+        assert_eq!(vk_of("\u{F704}"), Some(0x70), "F1");
+        assert_eq!(vk_of("\u{10}"), None, "одиночный Shift — не клавиша");
+    }
+
+    #[test]
+    fn hotkey_slots_follow_ui_order() {
+        let mut h = Hotkeys::default();
+        *hotkey_slot(&mut h, 3) = "X".into();
+        assert_eq!(hotkey_list(&h)[3], "X");
+        assert_eq!(h.desktop, "X");
+    }
+}

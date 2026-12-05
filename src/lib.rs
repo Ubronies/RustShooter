@@ -1,0 +1,9 @@
+//! RustShooter: логика без окон (её покрывают тесты) живёт здесь, окна и трей — в бинарнике.
+pub mod editor;
+pub mod settings;
+pub mod winsys;
+pub mod filename;
+pub mod hotkeys;
+pub mod hdr;
+pub mod capture;
+pub mod output;

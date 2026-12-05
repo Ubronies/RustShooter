@@ -1,0 +1,453 @@
+// Окно настроек в стиле Windows 11: меню слева, карточки справа. Всё применяется сразу, без «Сохранить».
+import { ScrollView } from "std-widgets.slint";
+import { Theme } from "theme.slint";
+import { Label, Caption, Heading, Card, Toggle, Check, Button, ComboBox, Segmented, Slider, InfoBar, Field } from "controls.slint";
+
+// Значения настроек: Rust пишет их при открытии и читает целиком на каждое `changed`.
+export global Cfg {
+    in-out property <bool> silent;
+    in-out property <bool> silent-auto;
+    in-out property <bool> autostart;
+    in-out property <bool> check-updates;
+    // 0 — панель выбора, 1 — скриншот области, 2 — запись видео
+    in-out property <int> tray-click;
+    // Область, Окно, Экран, Все экраны, Видео, Пауза, Рисование
+    in-out property <[string]> hotkeys;
+    in property <[string]> hotkey-errors;
+    // какое поле сейчас записывает сочетание, -1 — ни одно
+    in-out property <int> recording: -1;
+    in-out property <bool> mouse-shot;
+    in-out property <bool> mouse-video;
+    in-out property <bool> also-save;
+    in property <string> shots-dir;
+    in property <string> shot-name;
+    // 0 PNG, 1 JPEG, 2 WebP
+    in-out property <int> format;
+    in-out property <int> jpeg-quality: 90;
+    in-out property <bool> always-editor;
+    in-out property <bool> remember-area;
+    in-out property <bool> show-cursor;
+    in property <bool> prtscr-taken;
+    in property <bool> prtscr-relogin;
+    in property <string> version;
+    in property <[string]> preset-names;
+    in property <[string]> preset-templates;
+
+    callback changed();
+    callback browse-folder();
+    // запись сочетания: старт (Rust снимает хоткеи), клавиша, конец
+    callback record-start(int);
+    callback record-key(int, string, bool, bool, bool, bool);
+    callback record-stop();
+    callback clear-hotkey(int);
+    callback disable-snipping();
+    callback set-name(string);
+    pure callback preview-name(string) -> string;
+    pure callback bad-chars(string) -> string;
+}
+
+component NavItem inherits Rectangle {
+    in property <string> glyph;
+    in property <string> text;
+    in property <bool> selected;
+    callback clicked();
+    height: 36px;
+    border-radius: Theme.radius-control;
+    background: selected ? Theme.selected : t.has-hover ? Theme.subtle : transparent;
+    Rectangle { x: 0; width: 3px; height: selected ? 16px : 0; border-radius: 1.5px; background: Theme.accent; }
+    HorizontalLayout {
+        padding-left: 14px;
+        spacing: 12px;
+        Text { text: glyph; font-family: Theme.icons; font-size: 16px; color: Theme.text; vertical-alignment: center; width: 18px; }
+        Label { text: root.text; }
+    }
+    t := TouchArea { mouse-cursor: pointer; clicked => { root.clicked(); } }
+}
+
+// Строка карточки: заголовок, пояснение и элемент управления справа.
+component Row inherits Rectangle {
+    in property <string> title;
+    in property <string> hint;
+    in property <length> indent;
+    min-height: 56px;
+    HorizontalLayout {
+        padding-left: 16px + root.indent;
+        padding-right: 16px;
+        padding-top: 10px;
+        padding-bottom: 10px;
+        spacing: 16px;
+        VerticalLayout {
+            alignment: center;
+            horizontal-stretch: 1;
+            spacing: 2px;
+            Label { text: root.title; wrap: word-wrap; }
+            if root.hint != "": Caption { text: root.hint; }
+        }
+        VerticalLayout { alignment: center; @children }
+    }
+}
+
+component Sep inherits Rectangle { height: 1px; background: Theme.separator; }
+
+component Section inherits Text {
+    color: Theme.text;
+    font-family: Theme.display-font;
+    font-size: Theme.body-strong;
+    font-weight: 600;
+}
+
+// Поле сочетания клавиш: клик — «Нажмите сочетание…», крестик очищает, занятое — красная рамка.
+component HotkeyField inherits Rectangle {
+    in property <int> index;
+    in property <string> combo;
+    in property <string> error;
+    property <bool> recording: Cfg.recording == index;
+    width: 220px;
+    height: 32px;
+    border-radius: Theme.radius-control;
+    border-width: 1px;
+    border-color: error != "" ? Theme.red : recording ? Theme.accent : Theme.control-stroke;
+    background: recording ? Theme.card : t.has-hover ? Theme.subtle : Theme.control;
+    t := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { Cfg.recording = root.index; fs.focus(); Cfg.record-start(root.index); }
+    }
+    Text {
+        x: 10px;
+        width: parent.width - 40px;
+        height: parent.height;
+        vertical-alignment: center;
+        overflow: elide;
+        font-family: Theme.font;
+        font-size: Theme.body;
+        text: root.recording ? "Нажмите сочетание…" : root.combo == "" ? "Не задано" : root.combo;
+        color: root.recording || root.combo == "" ? Theme.tertiary : Theme.text;
+    }
+    if !root.recording && root.combo != "": Rectangle {
+        x: parent.width - 30px;
+        width: 26px; height: 26px;
+        border-radius: Theme.radius-control;
+        background: c.has-hover ? Theme.subtle : transparent;
+        Text { text: "\u{E711}"; font-family: Theme.icons; font-size: 10px; color: Theme.secondary; }
+        c := TouchArea { mouse-cursor: pointer; clicked => { Cfg.clear-hotkey(root.index); } }
+    }
+    fs := FocusScope {
+        enabled: root.recording;
+        key-pressed(ev) => {
+            if ev.text == Key.Escape { Cfg.recording = -1; Cfg.record-stop(); return accept; }
+            Cfg.record-key(root.index, ev.text, ev.modifiers.control, ev.modifiers.alt, ev.modifiers.shift, ev.modifiers.meta);
+            accept
+        }
+        // PrtScr Windows присылает только отпусканием
+        key-released(ev) => {
+            if ev.text == Key.SysReq && root.recording {
+                Cfg.record-key(root.index, ev.text, ev.modifiers.control, ev.modifiers.alt, ev.modifiers.shift, ev.modifiers.meta);
+            }
+            accept
+        }
+        changed has-focus => { if !self.has-focus && root.recording { Cfg.recording = -1; Cfg.record-stop(); } }
+    }
+}
+
+component GeneralPage inherits VerticalLayout {
+    spacing: 8px;
+    Card {
+        VerticalLayout {
+            Row {
+                title: "Тихий режим";
+                hint: "Скриншот экрана сразу в буфер: без оверлея и уведомлений, полноэкранные игры не сворачиваются.";
+                Toggle { on: Cfg.silent; toggled(v) => { Cfg.silent = v; Cfg.changed(); } }
+            }
+            Sep {}
+            Row {
+                title: "Включать автоматически в полноэкранных приложениях";
+                indent: 20px;
+                Toggle { on: Cfg.silent-auto; toggled(v) => { Cfg.silent-auto = v; Cfg.changed(); } }
+            }
+        }
+    }
+    Card {
+        VerticalLayout {
+            Row {
+                title: "Запускать при старте Windows";
+                Toggle { on: Cfg.autostart; toggled(v) => { Cfg.autostart = v; Cfg.changed(); } }
+            }
+            Sep {}
+            Row {
+                title: "Проверять наличие обновлений";
+                Toggle { on: Cfg.check-updates; toggled(v) => { Cfg.check-updates = v; Cfg.changed(); } }
+            }
+            Sep {}
+            Row {
+                title: "Действие по клику в трее";
+                ComboBox {
+                    width: 220px;
+                    options: ["Показать панель выбора", "Скриншот области", "Запись видео"];
+                    selected: Cfg.tray-click;
+                    chosen(i) => { Cfg.tray-click = i; Cfg.changed(); }
+                }
+            }
+        }
+    }
+}
+
+component HotkeysPage inherits VerticalLayout {
+    spacing: 8px;
+    if Cfg.prtscr-taken: InfoBar {
+        level: "warning";
+        title: "PrtScr сейчас забирает Windows (Ножницы)";
+        detail: Cfg.prtscr-relogin ? "Отключено. Может понадобиться выйти из системы и войти снова." : "Пока это включено, RustShooter не получит клавишу PrtScr.";
+        action: Cfg.prtscr-relogin ? "" : "Отключить";
+        acted => { Cfg.disable-snipping(); }
+    }
+    Card {
+        VerticalLayout {
+            for name[i] in ["Скриншот области", "Скриншот окна", "Скриншот экрана", "Скриншот всех экранов", "Запись видео", "Пауза записи", "Рисование на экране"]: VerticalLayout {
+                if i > 0: Sep {}
+                Row {
+                    title: name;
+                    hint: i < Cfg.hotkey-errors.length ? Cfg.hotkey-errors[i] : "";
+                    HotkeyField {
+                        index: i;
+                        combo: i < Cfg.hotkeys.length ? Cfg.hotkeys[i] : "";
+                        error: i < Cfg.hotkey-errors.length ? Cfg.hotkey-errors[i] : "";
+                    }
+                }
+            }
+        }
+    }
+    Card {
+        VerticalLayout {
+            Row {
+                title: "Левая + правая кнопки мыши — скриншот области";
+                Toggle { on: Cfg.mouse-shot; toggled(v) => { Cfg.mouse-shot = v; Cfg.changed(); } }
+            }
+            Sep {}
+            Row {
+                title: "Ctrl+Shift + левая + правая кнопки мыши — запись видео";
+                Toggle { on: Cfg.mouse-video; toggled(v) => { Cfg.mouse-video = v; Cfg.changed(); } }
+            }
+        }
+    }
+}
+
+component ShotsPage inherits VerticalLayout {
+    callback edit-name();
+    spacing: 8px;
+    Section { text: "Куда сохранять"; }
+    Card {
+        VerticalLayout {
+            Row { title: "Буфер обмена"; hint: "Всегда: снимок можно сразу вставить через Ctrl+V."; Label { text: "всегда"; color: Theme.secondary; } }
+            Sep {}
+            Row {
+                title: "Также сохранять на компьютер";
+                Toggle { on: Cfg.also-save; toggled(v) => { Cfg.also-save = v; Cfg.changed(); } }
+            }
+            if Cfg.also-save: Sep {}
+            if Cfg.also-save: Row {
+                title: "Папка";
+                hint: Cfg.shots-dir;
+                Button { text: "Обзор…"; clicked => { Cfg.browse-folder(); } }
+            }
+            if Cfg.also-save: Sep {}
+            if Cfg.also-save: Row {
+                title: "Имя файла";
+                hint: Cfg.preview-name(Cfg.shot-name);
+                Button { text: "Изменить…"; clicked => { root.edit-name(); } }
+            }
+        }
+    }
+    Section { text: "Формат"; }
+    Card {
+        VerticalLayout {
+            Row {
+                title: "Формат файла";
+                hint: "PNG — без потерь, чёткий текст. JPEG — меньше файл, мылит текст. WebP — без потерь и меньше PNG, но старые программы его не открывают.";
+                Segmented {
+                    options: ["PNG", "JPEG", "WebP"];
+                    segment-width: 64px;
+                    selected: Cfg.format;
+                    changed(i) => { Cfg.format = i; Cfg.changed(); }
+                }
+            }
+            if Cfg.format == 1: Sep {}
+            if Cfg.format == 1: Row {
+                title: "Качество JPEG: " + Cfg.jpeg-quality;
+                Slider {
+                    width: 200px;
+                    minimum: 50; maximum: 100; step: 1;
+                    value: Cfg.jpeg-quality;
+                    moved(v) => { Cfg.jpeg-quality = round(v); }
+                    released(v) => { Cfg.jpeg-quality = round(v); Cfg.changed(); }
+                }
+            }
+        }
+    }
+    Section { text: "Редактор"; }
+    Card {
+        VerticalLayout {
+            Row {
+                title: "Всегда открывать редактор";
+                hint: "Выключено — выделенная область сразу уходит в буфер.";
+                Toggle { on: Cfg.always-editor; toggled(v) => { Cfg.always-editor = v; Cfg.changed(); } }
+            }
+            Sep {}
+            Row {
+                title: "Запоминать выделенную область";
+                Toggle { on: Cfg.remember-area; toggled(v) => { Cfg.remember-area = v; Cfg.changed(); } }
+            }
+            Sep {}
+            Row {
+                title: "Показывать курсор мыши на снимке";
+                Toggle { on: Cfg.show-cursor; toggled(v) => { Cfg.show-cursor = v; Cfg.changed(); } }
+            }
+        }
+    }
+}
+
+// Шаблон имени файла: готовые варианты, кнопки-вставки, живой предпросмотр.
+component NameDialog inherits Rectangle {
+    in-out property <string> template;
+    callback done();
+    property <string> bad: Cfg.bad-chars(template);
+    background: #00000066;
+    TouchArea {}
+    Card {
+        width: 520px;
+        height: dl.preferred-height;
+        dl := VerticalLayout {
+            padding: 20px;
+            spacing: 12px;
+            Heading { text: "Имя файла"; font-size: Theme.display; }
+            ComboBox {
+                options: Cfg.preset-names;
+                selected: -1;
+                chosen(i) => { root.template = Cfg.preset-templates[i]; f.text = root.template; }
+            }
+            f := Field {
+                text: root.template;
+                edited(t) => { root.template = t; }
+            }
+            HorizontalLayout {
+                spacing: 6px;
+                alignment: start;
+                for b in [
+                    { label: "+ Дата", ins: "{YYYY}-{MM}-{DD}" },
+                    { label: "+ Время", ins: "{hh}-{mm}-{ss}" },
+                    { label: "+ Номер", ins: "{n}" },
+                    { label: "+ Название окна", ins: "{w}" },
+                ]: Button {
+                    text: b.label;
+                    clicked => { root.template = root.template + (root.template == "" ? "" : " ") + b.ins; f.text = root.template; }
+                }
+            }
+            Caption {
+                text: root.bad != "" ? "Нельзя в имени файла: " + root.bad : "Пример: " + Cfg.preview-name(root.template);
+                color: root.bad != "" ? Theme.red : Theme.secondary;
+            }
+            HorizontalLayout {
+                alignment: end;
+                spacing: 8px;
+                Button { text: "Отмена"; clicked => { root.done(); } }
+                Button {
+                    text: "Сохранить"; primary: true;
+                    enabled: root.bad == "" && root.template != "";
+                    clicked => { Cfg.set-name(root.template); root.done(); }
+                }
+            }
+        }
+    }
+}
+
+export component SettingsWindow inherits Window {
+    title: "RustShooter — настройки";
+    icon: @image-url("assets/logo.png");
+    preferred-width: 900px;
+    preferred-height: 640px;
+    min-width: 720px;
+    min-height: 480px;
+    // Mica видна сквозь прозрачный фон; без неё — своя подложка
+    in property <bool> mica;
+    background: mica ? transparent : Theme.backdrop;
+    default-font-family: Theme.font;
+    in-out property <int> page;
+    property <bool> naming;
+
+    HorizontalLayout {
+        VerticalLayout {
+            width: 240px;
+            padding: 12px;
+            spacing: 4px;
+            HorizontalLayout {
+                padding: 8px;
+                padding-bottom: 16px;
+                spacing: 10px;
+                Image { source: @image-url("assets/logo.png"); width: 28px; height: 28px; }
+                Heading { text: "RustShooter"; font-size: Theme.display; }
+            }
+            for n[i] in [
+                { g: "\u{E713}", t: "Общие" },
+                { g: "\u{E765}", t: "Горячие клавиши" },
+                { g: "\u{E722}", t: "Скриншоты" },
+                { g: "\u{E714}", t: "Видео" },
+                { g: "\u{E946}", t: "О программе" },
+            ]: NavItem {
+                glyph: n.g; text: n.t; selected: root.page == i;
+                clicked => { root.page = i; }
+            }
+            Rectangle {}
+            Caption { text: "Версия " + Cfg.version; horizontal-alignment: left; }
+        }
+        ScrollView {
+            VerticalLayout {
+                padding: 24px;
+                padding-left: 12px;
+                spacing: 16px;
+                alignment: start;
+                Text {
+                    text: root.page == 0 ? "Общие" : root.page == 1 ? "Горячие клавиши" : root.page == 2 ? "Скриншоты" : root.page == 3 ? "Видео" : "О программе";
+                    color: Theme.text; font-family: Theme.display-font; font-size: Theme.title; font-weight: 600;
+                }
+                if root.page == 0: GeneralPage {}
+                if root.page == 1: HotkeysPage {}
+                if root.page == 2: ShotsPage { edit-name => { root.naming = true; } }
+                if root.page >= 3: Card {
+                    height: 80px;
+                    Label { text: root.page == 3 ? "Запись видео будет в следующей версии." : "RustShooter " + Cfg.version + " — открытый скриншотер для Windows. Подробности — в следующей версии."; }
+                }
+            }
+        }
+    }
+    if naming: NameDialog { template: Cfg.shot-name; done => { root.naming = false; } }
+}
+
+// Маленькая панель у трея: что снять.
+export component PickPanel inherits Window {
+    title: "RustShooter";
+    no-frame: true;
+    always-on-top: true;
+    background: Theme.card;
+    callback pick(int);
+    HorizontalLayout {
+        padding: 8px;
+        spacing: 6px;
+        for b[i] in [
+            { g: "\u{E722}", t: "Скриншот" },
+            { g: "\u{E714}", t: "Видео" },
+            { g: "\u{E7F4}", t: "Все экраны" },
+        ]: Rectangle {
+            width: 96px;
+            height: 72px;
+            border-radius: Theme.radius-control;
+            background: ta.pressed ? Theme.subtle-pressed : ta.has-hover ? Theme.subtle : transparent;
+            VerticalLayout {
+                alignment: center;
+                spacing: 6px;
+                Text { text: b.g; font-family: Theme.icons; font-size: 22px; color: Theme.accent; horizontal-alignment: center; }
+                Text { text: b.t; font-family: Theme.font; font-size: Theme.caption; color: Theme.text; horizontal-alignment: center; }
+            }
+            ta := TouchArea { mouse-cursor: pointer; clicked => { root.pick(i); } }
+        }
+    }
+    Rectangle { border-width: 1px; border-color: Theme.card-stroke; }
+}

@@ -1,0 +1,266 @@
+//! Редактор поверх оверлея: пометки на выделенном кропе, итог — в буфер/файл/печать/OCR/закрепить.
+use crate::{overlay, tray, Overlay, PxRect};
+use image::RgbaImage;
+use rustshooter::capture::Shot;
+use rustshooter::editor::{size_for, Doc, Pt, Shape, Tool};
+use rustshooter::output;
+use rustshooter::settings::Settings;
+use slint::{ComponentHandle, Image, Rgba8Pixel, SharedPixelBuffer};
+use std::cell::RefCell;
+use std::rc::Rc;
+
+/// Порядок кнопок на панели = порядок `Overlay.tool`.
+const TOOLS: [Tool; 9] = [Tool::Arrow, Tool::Line, Tool::Pen, Tool::Marker, Tool::Rect, Tool::Ellipse, Tool::Text, Tool::Number, Tool::Blur];
+
+struct Ed {
+    shot: Shot,
+    /// кроп в пикселях кадра
+    rect: PxRect,
+    doc: Doc,
+    /// фигура, которую сейчас тянут мышью
+    live: Option<Shape>,
+    settings: Settings,
+    title: String,
+    /// перерисовка уже запланирована: движения мыши между кадрами сливаются в одну
+    pending: bool,
+}
+
+fn crop(shot: &Shot, r: &PxRect) -> RgbaImage {
+    image::imageops::crop_imm(&shot.image, r.x as u32, r.y as u32, r.w as u32, r.h as u32).to_image()
+}
+
+fn rgb(c: slint::Color) -> u32 { (c.red() as u32) << 16 | (c.green() as u32) << 8 | c.blue() as u32 }
+
+/// Начатая фигура инструмента в точке `p` (координаты кропа).
+fn begin(tool: Tool, p: Pt, thickness: u8, color: u32, next_number: u32) -> Shape {
+    let w = size_for(tool, thickness);
+    match tool {
+        Tool::Arrow => Shape::Arrow { a: p, b: p, w, color },
+        Tool::Line => Shape::Line { a: p, b: p, w, color },
+        Tool::Pen => Shape::Pen { pts: vec![p], w, color },
+        Tool::Marker => Shape::Marker { pts: vec![p], w, color },
+        Tool::Rect => Shape::Rect { a: p, b: p, w, color },
+        Tool::Ellipse => Shape::Ellipse { a: p, b: p, w, color },
+        Tool::Number => Shape::Number { at: p, n: next_number, r: w, color },
+        Tool::Blur => Shape::Blur { a: p, b: p },
+        // текст ставит отдельное поле ввода, сюда не попадает
+        Tool::Text => Shape::Text { at: p, text: String::new(), size: w, color },
+    }
+}
+
+/// Фигура тянется к точке `p`.
+fn extend(s: &mut Shape, p: Pt) {
+    match s {
+        Shape::Arrow { b, .. } | Shape::Line { b, .. } | Shape::Rect { b, .. } | Shape::Ellipse { b, .. } | Shape::Blur { b, .. } => *b = p,
+        Shape::Pen { pts, .. } | Shape::Marker { pts, .. } => pts.push(p),
+        Shape::Number { .. } | Shape::Text { .. } => {}
+    }
+}
+
+/// Случайный клик стрелкой/прямоугольником не оставляет точку-мусор.
+fn worth_keeping(s: &Shape) -> bool {
+    let far = |a: &Pt, b: &Pt| (a.x - b.x).abs() + (a.y - b.y).abs() >= 3.0;
+    match s {
+        Shape::Arrow { a, b, .. } | Shape::Line { a, b, .. } | Shape::Rect { a, b, .. } | Shape::Ellipse { a, b, .. } | Shape::Blur { a, b } => far(a, b),
+        _ => true,
+    }
+}
+
+fn show(ui: &Overlay, ed: &mut Ed) {
+    if let Some(s) = ed.live.take() {
+        ed.doc.push(s.clone());
+        let img = ed.doc.render();
+        ed.doc.undo();
+        ed.live = Some(s);
+        set_preview(ui, &img);
+    } else {
+        set_preview(ui, &ed.doc.render());
+    }
+    ui.set_locked(!ed.doc.shapes.is_empty());
+    ui.set_next_number(ed.doc.next_number() as i32);
+}
+
+fn set_preview(ui: &Overlay, img: &RgbaImage) {
+    ui.set_preview(Image::from_rgba8(SharedPixelBuffer::<Rgba8Pixel>::clone_from_slice(img.as_raw(), img.width(), img.height())));
+}
+
+/// Запомнить инструмент, толщину и цвет и закрыть оверлей.
+fn finish(ui: &Overlay) {
+    let (tool, thickness, color) = (TOOLS[ui.get_tool().clamp(0, 8) as usize], ui.get_thickness().clamp(1, 20) as u8, rgb(ui.get_ink()));
+    let s = crate::flow::settings();
+    if (s.last_tool, s.thickness, s.color) != (tool, thickness, color) {
+        crate::flow::update(|s| (s.last_tool, s.thickness, s.color) = (tool, thickness, color));
+    }
+    overlay::close();
+}
+
+/// Выделение готово: сразу отдать результат или открыть редактор на том же оверлее.
+pub fn start(shot: Shot, rect: (u32, u32, u32, u32), title: String, settings: &Settings) {
+    let r = PxRect { x: rect.0 as i32, y: rect.1 as i32, w: rect.2 as i32, h: rect.3 as i32 };
+    let base = crop(&shot, &r);
+    if !settings.always_editor {
+        if let Err(e) = output::deliver(&base, settings, &title) { tray::toast("RustShooter", &format!("Не сохранилось: {e}")); }
+        return overlay::close();
+    }
+    let ui = overlay::prepare(&shot);
+    ui.set_sel(r.clone());
+    ui.set_has_sel(true);
+    ui.set_done(true);
+    ui.set_editing(true);
+    ui.set_tool(TOOLS.iter().position(|t| *t == settings.last_tool).unwrap_or(0) as i32);
+    ui.set_thickness(settings.thickness as i32);
+    ui.set_ink(slint::Color::from_rgb_u8((settings.color >> 16) as u8, (settings.color >> 8) as u8, settings.color as u8));
+    let ed = Rc::new(RefCell::new(Ed { shot, rect: r, doc: Doc::new(base), live: None, settings: settings.clone(), title, pending: false }));
+
+    let w = ui.as_weak();
+    let e = ed.clone();
+    ui.on_draw_begin(move |x, y| {
+        let (Some(ui), mut ed) = (w.upgrade(), e.borrow_mut()) else { return };
+        let p = Pt { x: (x - ed.rect.x) as f32 + 0.5, y: (y - ed.rect.y) as f32 + 0.5 };
+        let s = begin(TOOLS[ui.get_tool().clamp(0, 8) as usize], p, ui.get_thickness().clamp(1, 20) as u8, rgb(ui.get_ink()), ed.doc.next_number());
+        if matches!(s, Shape::Number { .. }) { ed.doc.push(s); } else { ed.live = Some(s); }
+        show(&ui, &mut ed);
+    });
+    let (w, e) = (ui.as_weak(), ed.clone());
+    ui.on_draw_move(move |x, y| {
+        let (Some(ui), mut ed) = (w.upgrade(), e.borrow_mut()) else { return };
+        let p = Pt { x: (x - ed.rect.x) as f32 + 0.5, y: (y - ed.rect.y) as f32 + 0.5 };
+        let Some(s) = ed.live.as_mut() else { return };
+        extend(s, p);
+        // кадр 4K рисуется ~15 мс, а игровая мышь шлёт до 1000 движений в секунду — рисуем раз за проход цикла
+        if std::mem::replace(&mut ed.pending, true) { return; }
+        let (w, e) = (ui.as_weak(), e.clone());
+        slint::Timer::single_shot(std::time::Duration::ZERO, move || {
+            let (Some(ui), mut ed) = (w.upgrade(), e.borrow_mut()) else { return };
+            ed.pending = false;
+            show(&ui, &mut ed);
+        });
+    });
+    let (w, e) = (ui.as_weak(), ed.clone());
+    ui.on_draw_end(move || {
+        let (Some(ui), mut ed) = (w.upgrade(), e.borrow_mut()) else { return };
+        if let Some(s) = ed.live.take().filter(worth_keeping) { ed.doc.push(s); }
+        show(&ui, &mut ed);
+    });
+    let (w, e) = (ui.as_weak(), ed.clone());
+    ui.on_put_text(move |x, y, text| {
+        let (Some(ui), mut ed) = (w.upgrade(), e.borrow_mut()) else { return };
+        let at = Pt { x: (x - ed.rect.x) as f32, y: (y - ed.rect.y) as f32 };
+        ed.doc.push(Shape::Text { at, text: text.into(), size: size_for(Tool::Text, ui.get_thickness().clamp(1, 20) as u8), color: rgb(ui.get_ink()) });
+        show(&ui, &mut ed);
+    });
+    let (w, e) = (ui.as_weak(), ed.clone());
+    ui.on_undo(move || {
+        let (Some(ui), mut ed) = (w.upgrade(), e.borrow_mut()) else { return };
+        if ed.doc.undo() { show(&ui, &mut ed); }
+    });
+    let e = ed.clone();
+    ui.on_sel_changed(move |r| {
+        let mut ed = e.borrow_mut();
+        // пометок нет (иначе рамка не двигается) — просто новый кроп
+        if !ed.doc.shapes.is_empty() { return; }
+        ed.doc = Doc::new(crop(&ed.shot, &r));
+        ed.rect = r;
+    });
+    let e = ed.clone();
+    ui.on_pick(move |x, y| {
+        let ed = e.borrow();
+        let p = ed.shot.image.get_pixel((x.max(0) as u32).min(ed.shot.image.width() - 1), (y.max(0) as u32).min(ed.shot.image.height() - 1));
+        slint::Color::from_rgb_u8(p[0], p[1], p[2])
+    });
+    let w = ui.as_weak();
+    ui.on_cancel(move || { if let Some(ui) = w.upgrade() { finish(&ui); } });
+    let (w, e) = (ui.as_weak(), ed.clone());
+    ui.on_act(move |what| {
+        let Some(ui) = w.upgrade() else { return };
+        let ed = e.borrow();
+        let img = ed.doc.render();
+        let fail = |e: String| tray::toast("RustShooter", &e);
+        match what.as_str() {
+            // ошибка сохранения — тост, редактор остаётся открытым, снимок не потерян
+            "deliver" => match output::deliver(&img, &ed.settings, &ed.title) {
+                Ok(_) => finish(&ui),
+                Err(e) => fail(format!("Не сохранилось: {e}")),
+            },
+            "copy" => match output::to_clipboard(&img) {
+                Ok(()) => finish(&ui),
+                Err(e) => fail(e),
+            },
+            "save-as" => match crate::actions::save_as_dialog(overlay::hwnd_of(ui.window()), &img, &ed.settings, &ed.title) {
+                Ok(Some(_)) => finish(&ui),
+                Ok(None) => {}
+                Err(e) => fail(format!("Не сохранилось: {e}")),
+            },
+            "print" => match crate::actions::print(&img) {
+                Ok(()) => finish(&ui),
+                Err(e) => fail(format!("Печать: {e}")),
+            },
+            "pin" => {
+                let at = (ed.shot.origin.0 + ed.rect.x, ed.shot.origin.1 + ed.rect.y);
+                finish(&ui);
+                crate::actions::pin(img, at);
+            }
+            "ocr" => {
+                ui.set_status("Распознаю текст…".into());
+                let w = ui.as_weak();
+                // распознавание идёт ~секунду — в фоне, редактор не замирает
+                std::thread::spawn(move || {
+                    let r = crate::actions::ocr(&img);
+                    let _ = slint::invoke_from_event_loop(move || {
+                        let msg = match r {
+                            Ok(t) if !t.trim().is_empty() => match arboard::Clipboard::new().and_then(|mut c| c.set_text(t)) {
+                                Ok(()) => "Текст скопирован в буфер обмена".to_string(),
+                                Err(e) => format!("Буфер обмена: {e}"),
+                            },
+                            Ok(_) => "Текст не найден".to_string(),
+                            Err(e) => format!("Распознавание: {e}"),
+                        };
+                        // редактор уже закрыли — тогда обычным уведомлением
+                        match w.upgrade().filter(|ui| overlay::is_open() && ui.get_editing()) {
+                            Some(ui) => {
+                                ui.set_status(msg.as_str().into());
+                                slint::Timer::single_shot(std::time::Duration::from_secs(3), move || {
+                                    if let Some(ui) = w.upgrade() { if ui.get_status() == msg.as_str() { ui.set_status("".into()); } }
+                                });
+                            }
+                            None => tray::toast("RustShooter", &msg),
+                        }
+                    });
+                });
+            }
+            _ => finish(&ui),
+        }
+    });
+
+    show(&ui, &mut ed.borrow_mut());
+    overlay::reveal(&ui);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tools_order_matches_toolbar() {
+        assert_eq!(TOOLS[0], Tool::Arrow);
+        assert_eq!(TOOLS[6], Tool::Text);
+        assert_eq!(TOOLS[8], Tool::Blur);
+    }
+
+    #[test]
+    fn click_without_drag_is_dropped() {
+        let p = Pt { x: 5.0, y: 5.0 };
+        assert!(!worth_keeping(&begin(Tool::Rect, p, 4, 0, 1)));
+        let mut s = begin(Tool::Arrow, p, 4, 0, 1);
+        extend(&mut s, Pt { x: 30.0, y: 5.0 });
+        assert!(worth_keeping(&s));
+        // клик карандашом — точка остаётся
+        assert!(worth_keeping(&begin(Tool::Pen, p, 4, 0, 1)));
+    }
+
+    #[test]
+    fn number_uses_radius_from_thickness() {
+        let Shape::Number { n, r, .. } = begin(Tool::Number, Pt { x: 0.0, y: 0.0 }, 4, 0, 3) else { panic!() };
+        assert_eq!((n, r), (3, 16.0));
+    }
+}

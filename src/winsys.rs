@@ -1,0 +1,118 @@
+//! Мелкие обёртки над Windows: известные папки, автозапуск, перехват PrtScr Ножницами.
+use std::io;
+use std::path::PathBuf;
+use std::ptr::null_mut;
+use windows_sys::Win32::System::Com::CoTaskMemFree;
+use windows_sys::Win32::System::Registry::*;
+use windows_sys::Win32::UI::Shell::{FOLDERID_LocalAppData, FOLDERID_Pictures, FOLDERID_RoamingAppData, FOLDERID_Videos, SHGetKnownFolderPath};
+use windows_sys::core::GUID;
+
+fn wide(s: &str) -> Vec<u16> { s.encode_utf16().chain([0]).collect() }
+
+fn known_folder(id: &GUID) -> PathBuf {
+    let mut p = null_mut();
+    // SAFETY: p заполняет Shell, освобождаем CoTaskMemFree в любом случае (так велит MSDN)
+    unsafe {
+        let ok = SHGetKnownFolderPath(id, 0, null_mut(), &mut p) == 0;
+        let path = if ok {
+            let len = (0..).take_while(|&i| *p.add(i) != 0).count();
+            Some(PathBuf::from(String::from_utf16_lossy(std::slice::from_raw_parts(p, len))))
+        } else { None };
+        CoTaskMemFree(p.cast());
+        // нарочно: без Shell (служба, урезанная система) — профиль пользователя
+        path.unwrap_or_else(|| PathBuf::from(std::env::var_os("USERPROFILE").unwrap_or_default()))
+    }
+}
+
+pub fn known_folder_pictures() -> PathBuf { known_folder(&FOLDERID_Pictures) }
+pub fn known_folder_videos() -> PathBuf { known_folder(&FOLDERID_Videos) }
+pub fn known_folder_local_appdata() -> PathBuf { known_folder(&FOLDERID_LocalAppData) }
+/// %APPDATA% от самой Windows: переменная окружения у процесса бывает странной (MSIX-песочница).
+pub fn known_folder_roaming_appdata() -> PathBuf { known_folder(&FOLDERID_RoamingAppData) }
+
+const RUN: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
+const KEYBOARD: &str = r"Control Panel\Keyboard";
+const SNIP: &str = "PrintScreenKeyForSnippingEnabled";
+
+fn check(r: u32) -> io::Result<()> {
+    if r == 0 { Ok(()) } else { Err(io::Error::from_raw_os_error(r as i32)) }
+}
+
+/// Автозапуск через HKCU\...\Run; путь — к текущему exe, в кавычках.
+pub fn set_autostart(on: bool) -> io::Result<()> {
+    let (key, name) = (wide(RUN), wide("RustShooter"));
+    // SAFETY: строки с NUL живут до конца вызова
+    unsafe {
+        if !on {
+            let r = RegDeleteKeyValueW(HKEY_CURRENT_USER, key.as_ptr(), name.as_ptr());
+            return if r == 2 /* ERROR_FILE_NOT_FOUND */ { Ok(()) } else { check(r) };
+        }
+        let exe = std::env::current_exe()?;
+        let val = wide(&format!("\"{}\"", exe.display()));
+        check(RegSetKeyValueW(HKEY_CURRENT_USER, key.as_ptr(), name.as_ptr(), REG_SZ, val.as_ptr().cast(), (val.len() * 2) as u32))
+    }
+}
+
+/// Windows отдаёт PrtScr Ножницам («Использовать клавишу PRINT SCREEN для открытия захвата экрана»).
+pub fn snipping_prtscr_enabled() -> bool {
+    let (key, val) = (wide(KEYBOARD), wide(SNIP));
+    let (mut v, mut n) = (0u32, 4u32);
+    // SAFETY: буфер на 4 байта под DWORD
+    let r = unsafe { RegGetValueW(HKEY_CURRENT_USER, key.as_ptr(), val.as_ptr(), RRF_RT_REG_DWORD, null_mut(), (&mut v as *mut u32).cast(), &mut n) };
+    // на Windows 11 без значения функция включена по умолчанию
+    if r == 0 { v == 1 } else { true }
+}
+
+/// Уровень белого для SDR-контента на мониторе (ползунок «Яркость SDR-контента»), в единицах scRGB
+/// (1.0 = 80 нит). Монитор — GDI-имя вида `\\.\DISPLAY1`. Не нашли или HDR выключен — 1.0.
+pub fn sdr_white_level(gdi_device: &str) -> f32 {
+    use windows_sys::Win32::Devices::Display::*;
+    let (mut np, mut nm) = (0u32, 0u32);
+    // SAFETY: размеры буферов от той же функции; структуры — простые C-структуры
+    unsafe {
+        if GetDisplayConfigBufferSizes(QDC_ONLY_ACTIVE_PATHS, &mut np, &mut nm) != 0 { return 1.0; }
+        let mut paths = vec![std::mem::zeroed::<DISPLAYCONFIG_PATH_INFO>(); np as usize];
+        let mut modes = vec![std::mem::zeroed::<DISPLAYCONFIG_MODE_INFO>(); nm as usize];
+        if QueryDisplayConfig(QDC_ONLY_ACTIVE_PATHS, &mut np, paths.as_mut_ptr(), &mut nm, modes.as_mut_ptr(), null_mut()) != 0 { return 1.0; }
+        for p in &paths[..np as usize] {
+            let mut src: DISPLAYCONFIG_SOURCE_DEVICE_NAME = std::mem::zeroed();
+            src.header = DISPLAYCONFIG_DEVICE_INFO_HEADER {
+                r#type: DISPLAYCONFIG_DEVICE_INFO_GET_SOURCE_NAME, size: size_of::<DISPLAYCONFIG_SOURCE_DEVICE_NAME>() as u32,
+                adapterId: p.sourceInfo.adapterId, id: p.sourceInfo.id,
+            };
+            if DisplayConfigGetDeviceInfo(&mut src.header) != 0 { continue; }
+            let len = src.viewGdiDeviceName.iter().position(|&c| c == 0).unwrap_or(32);
+            if String::from_utf16_lossy(&src.viewGdiDeviceName[..len]) != gdi_device { continue; }
+            let mut white: DISPLAYCONFIG_SDR_WHITE_LEVEL = std::mem::zeroed();
+            white.header = DISPLAYCONFIG_DEVICE_INFO_HEADER {
+                r#type: DISPLAYCONFIG_DEVICE_INFO_GET_SDR_WHITE_LEVEL, size: size_of::<DISPLAYCONFIG_SDR_WHITE_LEVEL>() as u32,
+                adapterId: p.targetInfo.adapterId, id: p.targetInfo.id,
+            };
+            if DisplayConfigGetDeviceInfo(&mut white.header) != 0 || white.SDRWhiteLevel == 0 { return 1.0; }
+            // MSDN: SDRWhiteLevel / 1000 * 80 нит, т.е. в scRGB это SDRWhiteLevel / 1000
+            return white.SDRWhiteLevel as f32 / 1000.0;
+        }
+        1.0
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sdr_white_unknown_monitor_is_default() { assert_eq!(sdr_white_level(r"\\.\DISPLAY99"), 1.0); }
+
+    #[test]
+    fn sdr_white_primary_is_sane() {
+        let w = sdr_white_level(r"\\.\DISPLAY1");
+        assert!((1.0..=6.25).contains(&w), "{w}"); // 80..500 нит
+    }
+}
+
+pub fn disable_snipping_prtscr() -> io::Result<()> {
+    let (key, val) = (wide(KEYBOARD), wide(SNIP));
+    let zero = 0u32;
+    // SAFETY: DWORD по указателю, 4 байта
+    check(unsafe { RegSetKeyValueW(HKEY_CURRENT_USER, key.as_ptr(), val.as_ptr(), REG_DWORD, (&zero as *const u32).cast(), 4) })
+}
