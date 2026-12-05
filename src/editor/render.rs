@@ -81,14 +81,17 @@ fn draw(pm: &mut Pixmap, s: &Shape) {
             }
         }
         Shape::Number { at, n, r, color } => {
-            if let Some(c) = PathBuilder::from_circle(at.x, at.y, *r) { pm.fill_path(&c, &paint(*color, 255), FillRule::Winding, id, None); }
+            // белый кружок, кольцо и цифра — цветом инструмента
+            let ring = (r * 0.16).max(2.0);
+            if let Some(c) = PathBuilder::from_circle(at.x, at.y, *r) { pm.fill_path(&c, &paint(0xFFFFFF, 255), FillRule::Winding, id, None); }
+            if let Some(c) = PathBuilder::from_circle(at.x, at.y, r - ring / 2.0) { pm.stroke_path(&c, &paint(*color, 255), &stroke(ring, LineCap::Round), id, None); }
             let text = n.to_string();
             let size = r * if text.len() > 1 { 1.0 } else { 1.25 };
             let sf = bold().as_scaled(PxScale::from(size));
             let width: f32 = text.chars().map(|c| sf.h_advance(bold().glyph_id(c))).sum();
             // цифры без выносных элементов: центрируем по высоте цифры (~0.7 кегля)
             let baseline = at.y + size * 0.36;
-            glyphs(pm, bold(), &text, at.x - width / 2.0, baseline, size, 0xFFFFFF);
+            glyphs(pm, bold(), &text, at.x - width / 2.0, baseline, size, *color);
         }
     }
 }
@@ -242,16 +245,19 @@ mod tests {
     }
 
     #[test]
-    fn number_white_digit_on_color() {
+    fn number_color_ring_and_digit_on_white() {
         let mut d = doc(60, 60);
         d.push(Shape::Number { at: pt(30.0, 30.0), n: 1, r: 20.0, color: 0xFF0000 });
         let img = d.render();
-        assert!(img.get_pixel(30 - 15, 30).0[1] < 60); // край круга — красный
-        let inside_white = img.enumerate_pixels()
-            .filter(|(x, y, _)| ((*x as f32 - 30.0).powi(2) + (*y as f32 - 30.0).powi(2)).sqrt() < 17.0)
-            .filter(|(_, _, p)| p.0[1] > 200)
+        let red = |p: &image::Rgba<u8>| p.0[0] > 200 && p.0[1] < 80;
+        assert!(red(img.get_pixel(30 - 19, 30)), "кольцо — цветом инструмента");
+        let p = img.get_pixel(30 - 13, 30).0;
+        assert!(p[0] > 230 && p[1] > 230 && p[2] > 230, "внутри круга белое: {p:?}");
+        let digit = img.enumerate_pixels()
+            .filter(|(x, y, _)| ((*x as f32 - 30.0).powi(2) + (*y as f32 - 30.0).powi(2)).sqrt() < 10.0)
+            .filter(|(_, _, p)| red(p))
             .count();
-        assert!(inside_white > 5, "внутри круга нет белой цифры");
+        assert!(digit > 5, "цифра — цветом инструмента");
     }
 
     #[test]

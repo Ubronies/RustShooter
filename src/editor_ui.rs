@@ -75,6 +75,7 @@ fn show(ui: &Overlay, ed: &mut Ed) {
         set_preview(ui, &ed.doc.render());
     }
     ui.set_locked(!ed.doc.shapes.is_empty());
+    ui.set_next_number(ed.doc.next_number() as i32);
 }
 
 fn set_preview(ui: &Overlay, img: &RgbaImage) {
